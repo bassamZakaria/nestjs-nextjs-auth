@@ -122,7 +122,6 @@ The tests start their own in-memory MongoDB, so they need neither Docker nor a d
 - [ ] Password reset
 - [ ] Multi-factor authentication (TOTP / passkeys)
 - [ ] "Sign out everywhere" and a list of active sessions
-- [ ] Redis-backed rate limiting, to run more than one API instance
 
 ## Known limitations
 
