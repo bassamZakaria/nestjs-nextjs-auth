@@ -4,6 +4,8 @@ Sign up, sign in and a protected page. NestJS + MongoDB + Next.js, all TypeScrip
 
 How AI was used to build it: [AI.md](AI.md).
 
+There are two versions: this branch keeps the session tokens in `HttpOnly` cookies, and a second branch keeps them in `localStorage` with a Bearer header. Both are explained in [Two ways to hold the tokens](#two-ways-to-hold-the-tokens).
+
 ## Run it
 
 Docker is used only so that one command starts everything: MongoDB, the API and the web app. Nothing else needs installing, and there is nothing to configure.
@@ -71,6 +73,67 @@ Sign in, wait a minute, then reload the page with the browser's Network tab open
 | `POST /api/auth/refresh` | refresh cookie | Rotate the session's tokens |
 | `POST /api/auth/logout` | refresh cookie | End the session |
 | `GET /api/users/me` | access cookie | The signed-in user (protected) |
+
+## Two ways to hold the tokens
+
+The repository has two versions of the same app, on two branches:
+
+- [`main`](https://github.com/bassamZakaria/nestjs-nextjs-auth/tree/main) keeps the tokens in `HttpOnly` cookies. **This is the submitted version.**
+- [`feat/bearer-localstorage`](https://github.com/bassamZakaria/nestjs-nextjs-auth/tree/feat/bearer-localstorage) keeps them in `localStorage` and sends them as a Bearer header. It is a comparison variant.
+
+Both use the same sessions: a 15-minute access JWT and a single-use refresh token that rotates, with theft detection. Sign-up, validation, password hashing, rate limiting and logging are identical. The branches differ only in where the browser keeps the tokens and how it sends them.
+
+| | `main`: `HttpOnly` cookies | `feat/bearer-localstorage`: Bearer + `localStorage` |
+|---|---|---|
+| Where the tokens live | The browser's cookie jar. Page scripts cannot read them. | `localStorage`. Any script on the page can read them. |
+| How they are sent | By the browser, automatically | By the API client: a Bearer header, and the refresh token in a JSON body |
+| Main risk | CSRF, because the browser attaches cookies on its own | XSS, because a script can copy the tokens |
+| Defence | `SameSite=Strict` and an `Origin` check | Nonce-based CSP, no third-party scripts, short access token, refresh rotation with theft detection |
+| If a script is injected anyway | It can act as the user while the page is open. It cannot take the tokens away. | It can copy both tokens and use them from another machine. |
+| Fits | A browser app on the same site as its API | Also mobile apps, other domains and non-browser clients |
+| Page rendering | Pages can be prerendered | Every page is rendered per request, for the CSP nonce |
+
+### How `main` works (cookies)
+
+1. Sign-up, sign-in and refresh answer with two `Set-Cookie` headers: the access token and the refresh token. Both are `HttpOnly`, `SameSite=Strict` and, in production, `Secure` with the `__Host-` prefix.
+2. The browser stores them and attaches them to every `/api` call. The web app's code never sees a token.
+3. Protected routes read the access cookie. Refresh and logout read the refresh cookie.
+4. Because the browser sends cookies on its own, another website could try to make the browser call the API (CSRF). `SameSite=Strict` stops the browser sending the cookies from another site, and the API rejects a write whose `Origin` header is not the app's own.
+
+### How `feat/bearer-localstorage` works
+
+1. Sign-up, sign-in and refresh answer with `{ user, accessToken, refreshToken }` in the JSON body. No cookie is set.
+2. The web app saves both tokens under one `localStorage` key.
+3. Its API client adds `Authorization: Bearer <access token>` to protected calls, and sends the refresh token in the body of the refresh and logout calls.
+4. After every refresh both stored tokens are replaced. Logout deletes the session on the server and clears the storage, which also signs out the other open tabs.
+5. Nothing is sent automatically, so CSRF does not apply and the `Origin` check is removed. The risk moves to XSS: a script that runs on the page can read the tokens. That branch therefore replaces the CSP with a stricter one, where only scripts carrying a per-request nonce may run. Injected inline scripts and event handlers are blocked.
+
+### Which one to use
+
+For this task, a browser app with its own API on the same site, cookies are the safer choice: an injected script cannot take the tokens away. Bearer tokens are the right choice when the client is not a browser, sits on another domain, or the tokens come from a managed identity provider.
+
+### What a stolen token is worth
+
+- **Access token (either branch):** it works for at most 15 minutes, even after logout.
+- **Refresh token (either branch):** it works until the real browser refreshes again. The second use of the same token is detected and ends the session for both. If the real browser never comes back, the thief can keep refreshing until the session's 7-day limit.
+- **The difference:** on `main` a script cannot read either token, so stealing one needs access to the machine or the network. On `feat/bearer-localstorage` one successful script injection is enough.
+
+### Try both
+
+```bash
+git switch main                       # cookies
+docker compose up --build
+```
+
+```bash
+docker compose down                   # stop the other version first
+git switch feat/bearer-localstorage   # Bearer + localStorage
+docker compose up --build
+```
+
+After signing in, open the browser's DevTools, then **Application**. On `main` there are two `HttpOnly` cookies and Local Storage is empty. On `feat/bearer-localstorage` there are no cookies and Local Storage holds one `auth.tokens` entry.
+
+[See the full code diff between the two versions](https://github.com/bassamZakaria/nestjs-nextjs-auth/compare/main...feat/bearer-localstorage).
 
 ## Run without Docker
 
