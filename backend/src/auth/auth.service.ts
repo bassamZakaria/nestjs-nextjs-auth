@@ -3,7 +3,6 @@ import { JwtService } from '@nestjs/jwt';
 import type { AccessTokenPayload } from '../common/current-user-id.decorator.js';
 import type { UserDocument } from '../users/user.schema.js';
 import { UsersService } from '../users/users.service.js';
-import type { IssuedTokens } from './auth-cookies.js';
 import type { SignInDto } from './dto/sign-in.dto.js';
 import type { SignUpDto } from './dto/sign-up.dto.js';
 import { PasswordHasher } from './password-hasher.service.js';
@@ -12,6 +11,8 @@ import { SessionsService, type IssuedSession } from './sessions.service.js';
 export enum AuthErrorMessage {
   InvalidCredentials = 'Invalid email or password',
 }
+
+export type IssuedTokens = { accessToken: string; refreshToken: string };
 
 export type AuthResult = { user: UserDocument; tokens: IssuedTokens };
 
@@ -46,10 +47,8 @@ export class AuthService {
     return this.startSession(user);
   }
 
-  async refresh(refreshToken: string | undefined): Promise<AuthResult | null> {
-    const rotated = refreshToken
-      ? await this.sessions.rotate(refreshToken)
-      : null;
+  async refresh(refreshToken: string): Promise<AuthResult | null> {
+    const rotated = await this.sessions.rotate(refreshToken);
     if (!rotated) {
       return null;
     }
@@ -57,10 +56,8 @@ export class AuthService {
     return user ? { user, tokens: await this.tokensFor(user, rotated) } : null;
   }
 
-  async logout(refreshToken: string | undefined): Promise<void> {
-    if (refreshToken) {
-      await this.sessions.revoke(refreshToken);
-    }
+  async logout(refreshToken: string): Promise<void> {
+    await this.sessions.revoke(refreshToken);
   }
 
   private async startSession(user: UserDocument): Promise<AuthResult> {
@@ -70,13 +67,12 @@ export class AuthService {
 
   private async tokensFor(
     user: UserDocument,
-    { session, refreshToken }: IssuedSession,
+    { refreshToken }: IssuedSession,
   ): Promise<IssuedTokens> {
     const payload: AccessTokenPayload = { sub: user.id };
     return {
       accessToken: await this.jwt.signAsync(payload),
       refreshToken,
-      refreshExpiresAt: session.expiresAt,
     };
   }
 }

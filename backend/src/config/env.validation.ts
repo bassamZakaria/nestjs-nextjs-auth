@@ -6,7 +6,6 @@ import {
   IsInt,
   IsNotEmpty,
   IsString,
-  IsUrl,
   Matches,
   Max,
   Min,
@@ -51,9 +50,6 @@ export class EnvironmentVariables {
   @MinLength(32)
   JWT_ACCESS_SECRET: string;
 
-  @IsUrl({ require_tld: false, require_protocol: true })
-  APP_ORIGIN: string;
-
   @Type(() => Number)
   @IsInt()
   @Min(1)
@@ -78,6 +74,5 @@ export const validateEnv = (config: Record<string, unknown>) => {
   if (errors.length > 0) {
     throw new Error(`Invalid environment: ${errors.toString()}`);
   }
-  env.APP_ORIGIN = new URL(env.APP_ORIGIN).origin;
   return env;
 };

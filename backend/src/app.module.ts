@@ -7,7 +7,6 @@ import { LoggerModule } from 'nestjs-pino';
 import { AuthGuard } from './auth/auth.guard.js';
 import { AuthModule } from './auth/auth.module.js';
 import { AllExceptionsFilter } from './common/all-exceptions.filter.js';
-import { OriginGuard } from './common/origin.guard.js';
 import { throttlerOptions } from './auth/throttling.js';
 import type { Request } from 'express';
 import {
@@ -34,11 +33,7 @@ import { UsersModule } from './users/users.module.js';
             error || response.statusCode >= HttpStatus.INTERNAL_SERVER_ERROR
               ? LogLevel.Error
               : LogLevel.Info,
-          redact: [
-            'req.headers.cookie',
-            'req.headers.authorization',
-            'res.headers["set-cookie"]',
-          ],
+          redact: ['req.headers.authorization'],
         },
       }),
     }),
@@ -55,7 +50,6 @@ import { UsersModule } from './users/users.module.js';
   providers: [
     ThrottlerGuard,
     // Global guards run in this order: the throttler must count requests before AuthGuard can reject them.
-    { provide: APP_GUARD, useClass: OriginGuard },
     { provide: APP_GUARD, useExisting: ThrottlerGuard },
     { provide: APP_GUARD, useClass: AuthGuard },
     { provide: APP_FILTER, useClass: AllExceptionsFilter },

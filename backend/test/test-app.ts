@@ -12,7 +12,6 @@ import { AuthRoute, RoutePrefix, UsersRoute } from '../src/common/routes.js';
 import { LogLevel, NodeEnv } from '../src/config/env.validation.js';
 import { User } from '../src/users/user.schema.js';
 
-export const APP_ORIGIN = 'http://localhost:3000';
 export const JWT_SECRET = 'test-secret-that-is-at-least-32-characters-long';
 
 export enum HttpErrorName {
@@ -66,7 +65,6 @@ export const createTestApp = async ({
     NODE_ENV: nodeEnv,
     MONGODB_URI: mongo.getUri(),
     JWT_ACCESS_SECRET: JWT_SECRET,
-    APP_ORIGIN,
     TRUST_PROXY_HOPS: String(trustProxyHops),
     LOG_LEVEL: logLevel,
   });
@@ -103,20 +101,3 @@ export const createTestApp = async ({
 };
 
 export type TestApp = Awaited<ReturnType<typeof createTestApp>>;
-
-export const setCookies = (response: request.Response): string[] => {
-  const header = response.headers['set-cookie'] as
-    string[] | string | undefined;
-  if (header === undefined) {
-    return [];
-  }
-  return Array.isArray(header) ? header : [header];
-};
-
-export const setCookie = (response: request.Response, name: string) =>
-  setCookies(response).find((cookie) => cookie.startsWith(`${name}=`));
-
-export const cookieValue = (response: request.Response, name: string) =>
-  setCookie(response, name)
-    ?.split(';')[0]
-    .slice(name.length + 1);

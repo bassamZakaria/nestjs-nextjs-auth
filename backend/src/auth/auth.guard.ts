@@ -11,15 +11,14 @@ import type {
   AuthenticatedRequest,
 } from '../common/current-user-id.decorator.js';
 import { IS_PUBLIC_KEY } from '../common/public.decorator.js';
-import { AppConfigService } from '../config/env.validation.js';
-import { cookieNamesFor, readCookie } from './auth-cookies.js';
+
+const BEARER_PATTERN = /^Bearer (\S+)$/i;
 
 @Injectable()
 export class AuthGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly jwt: JwtService,
-    private readonly config: AppConfigService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -31,10 +30,8 @@ export class AuthGuard implements CanActivate {
       return true;
     }
     const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
-    const { access } = cookieNamesFor(
-      this.config.get('NODE_ENV', { infer: true }),
-    );
-    request.user = await this.verify(readCookie(request, access));
+    const token = BEARER_PATTERN.exec(request.headers.authorization ?? '')?.[1];
+    request.user = await this.verify(token);
     return true;
   }
 

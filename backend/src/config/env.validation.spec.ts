@@ -5,7 +5,6 @@ const validEnv = {
   NODE_ENV: NodeEnv.Development,
   MONGODB_URI: 'mongodb://127.0.0.1:27017/auth',
   JWT_ACCESS_SECRET: 'x'.repeat(32),
-  APP_ORIGIN: 'http://localhost:3000',
 };
 
 describe('validateEnv', () => {
@@ -24,13 +23,6 @@ describe('validateEnv', () => {
       validateEnv({ ...validEnv, ACCESS_TOKEN_TTL_SECONDS: '60' })
         .ACCESS_TOKEN_TTL_SECONDS,
     ).toBe(60);
-  });
-
-  it('normalises APP_ORIGIN to a bare origin', () => {
-    expect(
-      validateEnv({ ...validEnv, APP_ORIGIN: 'http://localhost:3000/' })
-        .APP_ORIGIN,
-    ).toBe('http://localhost:3000');
   });
 
   it.each([

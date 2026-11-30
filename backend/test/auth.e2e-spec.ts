@@ -6,19 +6,16 @@ import {
   ACCESS_TOKEN_AUDIENCE,
   ACCESS_TOKEN_ISSUER,
 } from '../src/auth/access-token.js';
-import { CookieName } from '../src/auth/auth-cookies.js';
 import { AuthErrorMessage } from '../src/auth/auth.service.js';
 import { PasswordRuleMessage } from '../src/auth/dto/credentials.js';
 import { PasswordHasher } from '../src/auth/password-hasher.service.js';
 import { ErrorMessage } from '../src/common/all-exceptions.filter.js';
 import { UsersErrorMessage, UsersService } from '../src/users/users.service.js';
+import { REFRESH_TOKEN_MAX_LENGTH } from '../src/auth/dto/refresh-token.dto.js';
 import {
-  APP_ORIGIN,
-  cookieValue,
   createTestApp,
   HttpErrorName,
   path,
-  setCookie,
   type TestApp,
 } from './test-app.js';
 
@@ -34,44 +31,44 @@ const signUp = (email = uniqueEmail(), name = 'Ada Lovelace') =>
 const signIn = (email: string, password = PASSWORD) =>
   t.http().post(path.signIn).send({ email, password });
 
-const refreshWith = (refreshToken: string, accessToken = '') =>
-  t
-    .http()
-    .post(path.refresh)
-    .set(
-      'Cookie',
-      `${CookieName.Refresh}=${refreshToken}; ${CookieName.Access}=${accessToken}`,
-    );
+const refreshWith = (refreshToken: unknown) =>
+  t.http().post(path.refresh).send({ refreshToken });
 
-const logoutWith = (refreshToken: string) =>
-  t
-    .http()
-    .post(path.logout)
-    .set('Cookie', `${CookieName.Refresh}=${refreshToken}`);
+const logoutWith = (refreshToken: unknown) =>
+  t.http().post(path.logout).send({ refreshToken });
 
 const sessionCount = (refreshToken: string) =>
   t.sessions.countDocuments({ _id: refreshToken.split('.')[0] });
 
+const bearer = (accessToken: string) => `Bearer ${accessToken}`;
+
 const meWith = (accessToken: string) =>
-  t.http().get(path.me).set('Cookie', `${CookieName.Access}=${accessToken}`);
+  t.http().get(path.me).set('Authorization', bearer(accessToken));
 
-const SEVEN_DAYS_SECONDS = 7 * 24 * 60 * 60;
+const tokensOf = (response: Response) => {
+  const { accessToken, refreshToken } = response.body as {
+    accessToken: string;
+    refreshToken: string;
+  };
+  return { access: accessToken, refresh: refreshToken };
+};
 
-const maxAgeOf = (cookie: string | undefined) =>
-  Number(/Max-Age=(\d+)/.exec(cookie ?? '')?.[1]);
+const JWT_PATTERN = /^[\w-]+\.[\w-]+\.[\w-]+$/;
+const REFRESH_TOKEN_PATTERN = /^[0-9a-f]{24}\.[\w-]{43}\.[\w-]{43}$/;
+const UNKNOWN_SESSION_TOKEN = `000000000000000000000000.${'a'.repeat(43)}.${'a'.repeat(43)}`;
 
-const tokensOf = (response: Response) => ({
-  access: cookieValue(response, CookieName.Access) ?? '',
-  refresh: cookieValue(response, CookieName.Refresh) ?? '',
+const authBody = (user: object) => ({
+  user,
+  accessToken: expect.stringMatching(JWT_PATTERN),
+  refreshToken: expect.stringMatching(REFRESH_TOKEN_PATTERN),
 });
 
-const expectClearedCookies = (response: Response) => {
-  for (const name of [CookieName.Access, CookieName.Refresh]) {
-    expect(setCookie(response, name)).toMatch(
-      new RegExp(`^${name}=;.*Expires=Thu, 01 Jan 1970`),
-    );
-  }
-};
+const malformedRefreshBodies: [string, unknown][] = [
+  ['a missing token', undefined],
+  ['an empty token', ''],
+  ['a Mongo operator object in place of the token', { $ne: null }],
+  ['an over-long token', 'a'.repeat(REFRESH_TOKEN_MAX_LENGTH + 1)],
+];
 
 const unauthorized = {
   statusCode: 401,
@@ -88,26 +85,31 @@ afterAll(async () => {
 });
 
 describe('POST /api/auth/signup', () => {
-  it('creates the user, sets both cookies and returns only id, email and name', async () => {
+  it('creates the user and returns it with a 15-minute access token and a refresh token, in the body only', async () => {
     const response = await signUp('  Ada@Example.COM ', '  Ada Lovelace  ');
 
     expect(response.status).toBe(201);
-    expect(response.body).toEqual({
-      id: expect.stringMatching(/^[0-9a-f]{24}$/),
-      email: 'ada@example.com',
-      name: 'Ada Lovelace',
+    expect(response.body).toEqual(
+      authBody({
+        id: expect.stringMatching(/^[0-9a-f]{24}$/),
+        email: 'ada@example.com',
+        name: 'Ada Lovelace',
+      }),
+    );
+    const claims = t.app
+      .get(JwtService)
+      .decode<{ sub: string; iat: number; exp: number }>(
+        tokensOf(response).access,
+      );
+    expect(claims).toEqual({
+      sub: response.body.user.id,
+      iat: expect.any(Number),
+      exp: claims.iat + 15 * 60,
+      iss: ACCESS_TOKEN_ISSUER,
+      aud: ACCESS_TOKEN_AUDIENCE,
     });
-    const access = setCookie(response, CookieName.Access);
-    const refresh = setCookie(response, CookieName.Refresh);
-    expect(maxAgeOf(access)).toBe(15 * 60);
-    expect(maxAgeOf(refresh)).toBeGreaterThan(SEVEN_DAYS_SECONDS - 10);
-    expect(maxAgeOf(refresh)).toBeLessThanOrEqual(SEVEN_DAYS_SECONDS);
-    for (const cookie of [access, refresh]) {
-      expect(cookie).toMatch(/; Path=\/;/);
-      expect(cookie).toMatch(/; HttpOnly/);
-      expect(cookie).toMatch(/; SameSite=Strict/);
-      expect(cookie).not.toMatch(/Secure|Domain/);
-    }
+    expect(response.headers['set-cookie']).toBeUndefined();
+    expect(response.headers['cache-control']).toBe('no-store');
     expect(JSON.stringify(response.body)).not.toMatch(/argon2|passwordHash/);
   });
 
@@ -186,7 +188,7 @@ describe('POST /api/auth/signup', () => {
       error: HttpErrorName.BadRequest,
       message: expect.arrayContaining([message]),
     });
-    expect(setCookie(response, CookieName.Access)).toBeUndefined();
+    expect(response.body.accessToken).toBeUndefined();
   });
 
   it('accepts a password with a non-Latin letter and a symbol', async () => {
@@ -243,17 +245,13 @@ describe('POST /api/auth/signin', () => {
     await signUp(email).expect(201);
   });
 
-  it('signs in with a normalised email, sets both cookies and returns the user', async () => {
+  it('signs in with a normalised email and returns the user with both tokens', async () => {
     const response = await signIn(`  ${email.toUpperCase()} `);
 
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({
-      id: expect.any(String),
-      email,
-      name: 'Ada Lovelace',
-    });
-    expect(tokensOf(response).access).not.toBe('');
-    expect(tokensOf(response).refresh).not.toBe('');
+    expect(response.body).toEqual(
+      authBody({ id: expect.any(String), email, name: 'Ada Lovelace' }),
+    );
   });
 
   it('returns the same 401 body for a wrong password and for an unknown email', async () => {
@@ -269,7 +267,6 @@ describe('POST /api/auth/signin', () => {
     expect(wrongPassword.body).toEqual(expected);
     expect(unknownEmail.status).toBe(401);
     expect(unknownEmail.body).toEqual(expected);
-    expect(setCookie(unknownEmail, CookieName.Access)).toBeUndefined();
   });
 
   it('still verifies a password hash when the email is unknown', async () => {
@@ -317,11 +314,7 @@ describe('POST /api/auth/signin', () => {
     const first = tokensOf(await signIn(email));
     const second = tokensOf(await signIn(email));
 
-    await t
-      .http()
-      .post(path.logout)
-      .set('Cookie', `${CookieName.Refresh}=${first.refresh}`)
-      .expect(204);
+    await logoutWith(first.refresh).expect(204);
 
     await refreshWith(first.refresh).expect(401);
     await refreshWith(second.refresh).expect(200);
@@ -329,7 +322,7 @@ describe('POST /api/auth/signin', () => {
 });
 
 describe('global auth guard', () => {
-  it('answers 401 on GET /api/users/me without a cookie', async () => {
+  it('answers 401 on GET /api/users/me without a token', async () => {
     const response = await t.http().get(path.me);
 
     expect(response.status).toBe(401);
@@ -337,7 +330,7 @@ describe('global auth guard', () => {
     expect(response.headers['cache-control']).toBe('no-store');
   });
 
-  it('returns the current user from the access cookie only', async () => {
+  it('returns the current user from the access token only', async () => {
     const signedUp = await signUp();
 
     const response = await meWith(tokensOf(signedUp).access).query({
@@ -345,7 +338,25 @@ describe('global auth guard', () => {
     });
 
     expect(response.status).toBe(200);
-    expect(response.body).toEqual(signedUp.body);
+    expect(response.body).toEqual(signedUp.body.user);
+  });
+
+  it('accepts the token only as a Bearer Authorization header', async () => {
+    const { access } = tokensOf(await signUp());
+
+    await t.http().get(path.me).set('Authorization', access).expect(401);
+    await t
+      .http()
+      .get(path.me)
+      .set('Authorization', `Basic ${access}`)
+      .expect(401);
+    await t.http().get(path.me).set('Authorization', 'Bearer ').expect(401);
+    await t.http().get(path.me).query({ access_token: access }).expect(401);
+    await t
+      .http()
+      .get(path.me)
+      .set('Cookie', `access_token=${access}`)
+      .expect(401);
   });
 
   it('protects a route that has no decorator at all', async () => {
@@ -355,7 +366,7 @@ describe('global auth guard', () => {
     await t
       .http()
       .get(path.probe)
-      .set('Cookie', `${CookieName.Access}=${access}`)
+      .set('Authorization', bearer(access))
       .expect(200);
   });
 
@@ -366,7 +377,7 @@ describe('global auth guard', () => {
 
     beforeAll(async () => {
       const signedUp = await signUp();
-      userId = signedUp.body.id;
+      userId = signedUp.body.user.id;
       sessionId = tokensOf(signedUp).refresh.split('.')[0];
       jwt = t.app.get(JwtService);
     });
@@ -417,25 +428,29 @@ describe('global auth guard', () => {
 });
 
 describe('POST /api/auth/refresh', () => {
-  it('rotates both cookies, rejects the old refresh token and then revokes the session', async () => {
+  it('rotates both tokens without a valid access token, rejects the old refresh token and then revokes the session', async () => {
     const original = tokensOf(await signUp());
 
-    const rotated = await refreshWith(original.refresh, 'expired-or-garbage');
+    const rotated = await refreshWith(original.refresh).set(
+      'Authorization',
+      bearer('expired-or-garbage'),
+    );
     expect(rotated.status).toBe(200);
-    expect(rotated.body).toEqual({
-      id: expect.any(String),
-      email: expect.any(String),
-      name: 'Ada Lovelace',
-    });
+    expect(rotated.body).toEqual(
+      authBody({
+        id: expect.any(String),
+        email: expect.any(String),
+        name: 'Ada Lovelace',
+      }),
+    );
     const next = tokensOf(rotated);
     expect(next.refresh).not.toBe(original.refresh);
-    expect(next.access).not.toBe('');
     expect(next.refresh.split('.')[0]).toBe(original.refresh.split('.')[0]);
+    await meWith(next.access).expect(200);
 
     const replay = await refreshWith(original.refresh);
     expect(replay.status).toBe(401);
     expect(replay.body).toEqual(unauthorized);
-    expectClearedCookies(replay);
 
     await refreshWith(next.refresh).expect(401);
     expect(
@@ -448,16 +463,11 @@ describe('POST /api/auth/refresh', () => {
     const sessionId = original.refresh.split('.')[0];
     const before = (await t.sessions.findById(sessionId).lean())?.expiresAt;
 
-    const rotated = await refreshWith(original.refresh).expect(200);
+    await refreshWith(original.refresh).expect(200);
 
     const after = (await t.sessions.findById(sessionId).lean())?.expiresAt;
     expect(before).toBeInstanceOf(Date);
     expect(after?.getTime()).toBe(before?.getTime());
-    const expectedMaxAge = (before!.getTime() - Date.now()) / 1000;
-    expect(maxAgeOf(setCookie(rotated, CookieName.Refresh))).toBeCloseTo(
-      expectedMaxAge,
-      -1,
-    );
   });
 
   it('lets only one of two concurrent refreshes with the same token win, then revokes the session', async () => {
@@ -485,7 +495,6 @@ describe('POST /api/auth/refresh', () => {
     const response = await refreshWith(original.refresh);
 
     expect(response.status).toBe(401);
-    expectClearedCookies(response);
     expect(await sessionCount(original.refresh)).toBe(1);
   });
 
@@ -498,22 +507,34 @@ describe('POST /api/auth/refresh', () => {
   });
 
   it.each([
-    ['no refresh cookie', ''],
-    ['a malformed refresh cookie', `${CookieName.Refresh}=garbage`],
-    [
-      'a JSON cookie carrying an operator',
-      `${CookieName.Refresh}=j:${encodeURIComponent('{"$ne":null}')}`,
-    ],
-    [
-      'an unknown session id',
-      `${CookieName.Refresh}=000000000000000000000000.${'a'.repeat(43)}.${'a'.repeat(43)}`,
-    ],
-  ])('answers 401 and clears both cookies for %s', async (_case, cookie) => {
-    const response = await t.http().post(path.refresh).set('Cookie', cookie);
+    ['a malformed refresh token', 'garbage'],
+    ['an unknown session id', UNKNOWN_SESSION_TOKEN],
+  ])('answers 401 for %s', async (_case, refreshToken) => {
+    const response = await refreshWith(refreshToken);
 
     expect(response.status).toBe(401);
     expect(response.body).toEqual(unauthorized);
-    expectClearedCookies(response);
+  });
+
+  it.each(malformedRefreshBodies)(
+    'answers 400 for %s',
+    async (_case, refreshToken) => {
+      const response = await refreshWith(refreshToken);
+
+      expect(response.status).toBe(400);
+      expect(response.body.accessToken).toBeUndefined();
+    },
+  );
+
+  it('ignores a refresh token sent as a cookie', async () => {
+    const { refresh } = tokensOf(await signUp());
+
+    await t
+      .http()
+      .post(path.refresh)
+      .set('Cookie', `refresh_token=${refresh}`)
+      .expect(400);
+    expect(await sessionCount(refresh)).toBe(1);
   });
 });
 
@@ -563,56 +584,41 @@ describe('refresh token family', () => {
 });
 
 describe('POST /api/auth/logout', () => {
-  it('revokes the session, clears both cookies and is idempotent', async () => {
+  it('revokes the session without a valid access token and is idempotent', async () => {
     const tokens = tokensOf(await signUp());
-    const cookie = `${CookieName.Refresh}=${tokens.refresh}; ${CookieName.Access}=garbage`;
 
-    const first = await t.http().post(path.logout).set('Cookie', cookie);
-    expect(first.status).toBe(204);
-    expectClearedCookies(first);
-    expect(
-      await t.sessions.countDocuments({ _id: tokens.refresh.split('.')[0] }),
-    ).toBe(0);
+    await logoutWith(tokens.refresh)
+      .set('Authorization', bearer('garbage'))
+      .expect(204);
+    expect(await sessionCount(tokens.refresh)).toBe(0);
 
-    await t.http().post(path.logout).set('Cookie', cookie).expect(204);
+    await logoutWith(tokens.refresh).expect(204);
     await refreshWith(tokens.refresh).expect(401);
   });
 
   it.each([
-    ['no cookies', ''],
-    ['a malformed refresh cookie', `${CookieName.Refresh}=garbage`],
-    [
-      'a JSON cookie carrying an operator',
-      `${CookieName.Refresh}=j:${encodeURIComponent('{"$ne":null}')}`,
-    ],
-  ])('answers 204 with %s', async (_case, cookie) => {
-    await t.http().post(path.logout).set('Cookie', cookie).expect(204);
+    ['a malformed refresh token', 'garbage'],
+    ['an unknown session id', UNKNOWN_SESSION_TOKEN],
+  ])('answers 204 with %s', async (_case, refreshToken) => {
+    await logoutWith(refreshToken).expect(204);
   });
+
+  it.each(malformedRefreshBodies)(
+    'answers 400 for %s',
+    async (_case, refreshToken) => {
+      await logoutWith(refreshToken).expect(400);
+    },
+  );
 });
 
 describe('cross-cutting behaviour', () => {
-  it('rejects a state-changing request from another origin with 403', async () => {
-    const response = await t
-      .http()
-      .post(path.signIn)
-      .set('Origin', 'https://evil.example')
-      .send({ email: 'a@example.com', password: PASSWORD });
+  it('sends no CORS headers, so another origin cannot read a response that carries tokens', async () => {
+    const response = await signIn('a@example.com').set(
+      'Origin',
+      'https://evil.example',
+    );
 
-    expect(response.status).toBe(403);
-    expect(response.body).toEqual({
-      statusCode: 403,
-      error: HttpErrorName.Forbidden,
-      message: expect.any(String),
-    });
-  });
-
-  it('accepts a state-changing request from the app origin', async () => {
-    await t
-      .http()
-      .post(path.signIn)
-      .set('Origin', APP_ORIGIN)
-      .send({ email: 'a@example.com', password: PASSWORD })
-      .expect(401);
+    expect(response.headers['access-control-allow-origin']).toBeUndefined();
   });
 
   it('answers malformed JSON with the error contract', async () => {

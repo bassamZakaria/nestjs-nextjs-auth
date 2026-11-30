@@ -1,6 +1,6 @@
 import { Controller, Get, UnauthorizedException } from '@nestjs/common';
 import {
-  ApiCookieAuth,
+  ApiBearerAuth,
   ApiOkResponse,
   ApiTags,
   ApiUnauthorizedResponse,
@@ -11,7 +11,7 @@ import { toUserResponse, UserResponseDto } from './user-response.dto.js';
 import { UsersService } from './users.service.js';
 
 @ApiTags(RoutePrefix.Users)
-@ApiCookieAuth()
+@ApiBearerAuth()
 @Controller(RoutePrefix.Users)
 export class UsersController {
   constructor(private readonly users: UsersService) {}
