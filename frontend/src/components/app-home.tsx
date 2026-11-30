@@ -8,6 +8,7 @@ import { FormAlert } from "@/components/field";
 import { ApiError, HttpStatus, getMe, logout, type User } from "@/lib/api";
 import { FormMessage } from "@/lib/messages";
 import { Route } from "@/lib/routes";
+import { onSignedOutElsewhere } from "@/lib/token-store";
 
 enum LoadState {
   Loading = "loading",
@@ -45,6 +46,8 @@ export function AppHome() {
   useEffect(() => {
     if (user) headingRef.current?.focus();
   }, [user]);
+
+  useEffect(() => onSignedOutElsewhere(() => router.replace(Route.SignIn)), [router]);
 
   const retry = () => {
     if (loadState === LoadState.Retrying) return;

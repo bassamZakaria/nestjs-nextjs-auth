@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, ApiPath, HttpStatus, getMe, logout, signIn, signUp } from "./api";
+import { stubWindow } from "./test-storage";
+import { writeTokens } from "./token-store";
 
 enum LockEvent {
   Acquired = "lock acquired",
@@ -8,12 +10,17 @@ enum LockEvent {
 }
 
 const user = { id: "1", email: "ada@example.com", name: "Ada" };
+const tokens = { accessToken: "access-1", refreshToken: "refresh-1" };
+const rotated = { accessToken: "access-2", refreshToken: "refresh-2" };
 
 const json = (status: HttpStatus, body: unknown) =>
   new Response(JSON.stringify(body), {
     status,
     headers: { "Content-Type": "application/json" },
   });
+
+const session = (issued = rotated) => json(HttpStatus.Ok, { user, ...issued });
+const noContent = () => new Response(null, { status: HttpStatus.NoContent });
 
 type Responder = () => Response | Promise<Response>;
 
@@ -28,13 +35,17 @@ const stubFetch = (script: Partial<Record<ApiPath, Responder[]>>) => {
     return next();
   });
   vi.stubGlobal("fetch", fetchMock);
-  return { calls, fetchMock };
+  const initOf = (path: ApiPath, nth = 0) => fetchMock.mock.calls.filter(([input]) => input === path)[nth]?.[1];
+  return { calls, fetchMock, initOf };
 };
 
 const countOf = (calls: string[], path: ApiPath) => calls.filter((call) => call === path).length;
 
+let storage: ReturnType<typeof stubWindow>;
+
 beforeEach(() => {
   vi.stubGlobal("navigator", {});
+  storage = stubWindow(tokens);
 });
 
 afterEach(() => {
@@ -42,23 +53,36 @@ afterEach(() => {
 });
 
 describe("request basics", () => {
-  it("returns the parsed body on success and sends same-origin credentials", async () => {
-    const { fetchMock } = stubFetch({ [ApiPath.Me]: [() => json(HttpStatus.Ok, user)] });
+  it("sends the access token as a Bearer header, without cookies", async () => {
+    const { initOf } = stubFetch({ [ApiPath.Me]: [() => json(HttpStatus.Ok, user)] });
     await expect(getMe()).resolves.toEqual(user);
-    expect(fetchMock).toHaveBeenCalledWith(ApiPath.Me, expect.objectContaining({ credentials: "same-origin" }));
+    expect(initOf(ApiPath.Me)).toMatchObject({
+      credentials: "omit",
+      headers: { Authorization: `Bearer ${tokens.accessToken}` },
+    });
+  });
+
+  it("answers 401 without a request when no tokens are stored", async () => {
+    storage.items.clear();
+    const { calls } = stubFetch({});
+    await expect(getMe()).rejects.toMatchObject({ statusCode: HttpStatus.Unauthorized });
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ["sign-in", () => signIn({ email: "ada@example.com", password: "pw" }), ApiPath.SignIn],
+    ["sign-up", () => signUp({ email: "ada@example.com", name: "Ada", password: "pw" }), ApiPath.SignUp],
+  ])("stores the tokens from %s, returns the user and sends no old token", async (_label, call, path) => {
+    const { initOf } = stubFetch({ [path]: [() => session()] });
+    await expect(call()).resolves.toEqual(user);
+    expect(storage.stored()).toEqual(rotated);
+    expect(initOf(path)?.headers).toEqual({ "Content-Type": "application/json" });
   });
 
   it("sends JSON bodies", async () => {
-    const { fetchMock } = stubFetch({ [ApiPath.SignIn]: [() => json(HttpStatus.Ok, user)] });
+    const { initOf } = stubFetch({ [ApiPath.SignIn]: [() => session()] });
     await signIn({ email: "ada@example.com", password: "pw" });
-    const init = fetchMock.mock.calls[0][1];
-    expect(init?.body).toBe(JSON.stringify({ email: "ada@example.com", password: "pw" }));
-    expect(init?.headers).toEqual({ "Content-Type": "application/json" });
-  });
-
-  it("resolves a 204 without a body", async () => {
-    stubFetch({ [ApiPath.Logout]: [() => new Response(null, { status: HttpStatus.NoContent })] });
-    await expect(logout()).resolves.toBeUndefined();
+    expect(initOf(ApiPath.SignIn)?.body).toBe(JSON.stringify({ email: "ada@example.com", password: "pw" }));
   });
 
   it("joins array messages and keeps the status code", async () => {
@@ -81,31 +105,81 @@ describe("request basics", () => {
     await expect(signUp(body)).rejects.toMatchObject({ statusCode: HttpStatus.Conflict, message: "Email taken" });
     await expect(signUp(body)).rejects.toMatchObject({ statusCode: HttpStatus.BadGateway, message: "Bad Gateway" });
   });
+
+  it("keeps the stored session when a sign-in attempt fails", async () => {
+    stubFetch({ [ApiPath.SignIn]: [() => json(HttpStatus.Unauthorized, { message: "nope" })] });
+    await expect(signIn({ email: "a@b.co", password: "pw" })).rejects.toMatchObject({ statusCode: HttpStatus.Unauthorized });
+    expect(storage.stored()).toEqual(tokens);
+  });
+});
+
+describe("logout", () => {
+  it("revokes the session with the stored refresh token, then clears storage", async () => {
+    const { initOf } = stubFetch({ [ApiPath.Logout]: [noContent] });
+    await expect(logout()).resolves.toBeUndefined();
+    expect(initOf(ApiPath.Logout)?.body).toBe(JSON.stringify({ refreshToken: tokens.refreshToken }));
+    expect(storage.stored()).toBeNull();
+  });
+
+  it("keeps the tokens when the server could not be reached, so logout can be retried", async () => {
+    stubFetch({ [ApiPath.Logout]: [() => json(HttpStatus.BadGateway, {})] });
+    await expect(logout()).rejects.toMatchObject({ statusCode: HttpStatus.BadGateway });
+    expect(storage.stored()).toEqual(tokens);
+  });
+
+  it("makes no request when already signed out", async () => {
+    storage.items.clear();
+    const { calls } = stubFetch({});
+    await expect(logout()).resolves.toBeUndefined();
+    expect(calls).toEqual([]);
+  });
 });
 
 describe("refresh and retry", () => {
-  it("refreshes on 401 and retries the original request once", async () => {
-    const { calls } = stubFetch({
+  it("refreshes on 401 with the stored refresh token, stores the new pair and retries once with it", async () => {
+    const { calls, initOf } = stubFetch({
       [ApiPath.Me]: [() => json(HttpStatus.Unauthorized, {}), () => json(HttpStatus.Ok, user)],
-      [ApiPath.Refresh]: [() => json(HttpStatus.Ok, user)],
+      [ApiPath.Refresh]: [() => session()],
     });
     await expect(getMe()).resolves.toEqual(user);
     expect(calls).toEqual([ApiPath.Me, ApiPath.Refresh, ApiPath.Me]);
+    expect(initOf(ApiPath.Refresh)?.body).toBe(JSON.stringify({ refreshToken: tokens.refreshToken }));
+    expect(initOf(ApiPath.Refresh)?.headers).toEqual({ "Content-Type": "application/json" });
+    expect(initOf(ApiPath.Me, 1)?.headers).toEqual({ Authorization: `Bearer ${rotated.accessToken}` });
+    expect(storage.stored()).toEqual(rotated);
   });
 
-  it("propagates the error and does not retry when the refresh fails", async () => {
+  it.each([
+    ["a rejected refresh token", HttpStatus.Unauthorized],
+    ["a malformed refresh token", HttpStatus.BadRequest],
+  ])("clears the tokens and does not retry after %s", async (_case, status) => {
     const { calls } = stubFetch({
       [ApiPath.Me]: [() => json(HttpStatus.Unauthorized, {})],
-      [ApiPath.Refresh]: [() => json(HttpStatus.Unauthorized, { statusCode: HttpStatus.Unauthorized, message: "Unauthorized" })],
+      [ApiPath.Refresh]: [() => json(status, { statusCode: status, message: "nope" })],
     });
-    await expect(getMe()).rejects.toMatchObject({ statusCode: HttpStatus.Unauthorized });
+    await expect(getMe()).rejects.toMatchObject({ statusCode: status });
     expect(calls).toEqual([ApiPath.Me, ApiPath.Refresh]);
+    expect(storage.stored()).toBeNull();
+  });
+
+  it.each([
+    ["rate limited", HttpStatus.TooManyRequests],
+    ["unreachable", HttpStatus.BadGateway],
+  ])("keeps the tokens when the refresh is %s, then refreshes again on the next 401", async (_case, status) => {
+    const { calls } = stubFetch({
+      [ApiPath.Me]: [() => json(HttpStatus.Unauthorized, {}), () => json(HttpStatus.Unauthorized, {}), () => json(HttpStatus.Ok, user)],
+      [ApiPath.Refresh]: [() => json(status, {}), () => session()],
+    });
+    await expect(getMe()).rejects.toMatchObject({ statusCode: status });
+    expect(storage.stored()).toEqual(tokens);
+    await expect(getMe()).resolves.toEqual(user);
+    expect(countOf(calls, ApiPath.Refresh)).toBe(2);
   });
 
   it("retries only once when the retry also returns 401", async () => {
     const { calls } = stubFetch({
       [ApiPath.Me]: [() => json(HttpStatus.Unauthorized, {}), () => json(HttpStatus.Unauthorized, {})],
-      [ApiPath.Refresh]: [() => json(HttpStatus.Ok, user)],
+      [ApiPath.Refresh]: [() => session()],
     });
     await expect(getMe()).rejects.toMatchObject({ statusCode: HttpStatus.Unauthorized });
     expect(calls).toEqual([ApiPath.Me, ApiPath.Refresh, ApiPath.Me]);
@@ -114,7 +188,7 @@ describe("refresh and retry", () => {
   it("shares one refresh between concurrent 401s", async () => {
     const { calls } = stubFetch({
       [ApiPath.Me]: [() => json(HttpStatus.Unauthorized, {}), () => json(HttpStatus.Unauthorized, {}), () => json(HttpStatus.Ok, user), () => json(HttpStatus.Ok, user)],
-      [ApiPath.Refresh]: [() => json(HttpStatus.Ok, user)],
+      [ApiPath.Refresh]: [() => session()],
     });
     await expect(Promise.all([getMe(), getMe()])).resolves.toEqual([user, user]);
     expect(countOf(calls, ApiPath.Refresh)).toBe(1);
@@ -122,23 +196,14 @@ describe("refresh and retry", () => {
   });
 
   it("starts a new refresh for a later 401 once the first has settled", async () => {
-    const { calls } = stubFetch({
+    const { calls, initOf } = stubFetch({
       [ApiPath.Me]: [() => json(HttpStatus.Unauthorized, {}), () => json(HttpStatus.Ok, user), () => json(HttpStatus.Unauthorized, {}), () => json(HttpStatus.Ok, user)],
-      [ApiPath.Refresh]: [() => json(HttpStatus.Ok, user), () => json(HttpStatus.Ok, user)],
+      [ApiPath.Refresh]: [() => session(), () => session({ accessToken: "access-3", refreshToken: "refresh-3" })],
     });
     await getMe();
     await getMe();
     expect(countOf(calls, ApiPath.Refresh)).toBe(2);
-  });
-
-  it("starts a fresh refresh for a later 401 after a refresh failed", async () => {
-    const { calls } = stubFetch({
-      [ApiPath.Me]: [() => json(HttpStatus.Unauthorized, {}), () => json(HttpStatus.Unauthorized, {}), () => json(HttpStatus.Ok, user)],
-      [ApiPath.Refresh]: [() => json(HttpStatus.Unauthorized, {}), () => json(HttpStatus.Ok, user)],
-    });
-    await expect(getMe()).rejects.toMatchObject({ statusCode: HttpStatus.Unauthorized });
-    await expect(getMe()).resolves.toEqual(user);
-    expect(countOf(calls, ApiPath.Refresh)).toBe(2);
+    expect(initOf(ApiPath.Refresh, 1)?.body).toBe(JSON.stringify({ refreshToken: rotated.refreshToken }));
   });
 
   it.each([
@@ -149,15 +214,6 @@ describe("refresh and retry", () => {
     const { calls } = stubFetch({ [path]: [() => json(HttpStatus.Unauthorized, { message: "nope" })] });
     await expect(call()).rejects.toMatchObject({ statusCode: HttpStatus.Unauthorized });
     expect(calls).toEqual([path]);
-  });
-
-  it("never refreshes after a 401 from refresh itself", async () => {
-    const { calls } = stubFetch({
-      [ApiPath.Me]: [() => json(HttpStatus.Unauthorized, {})],
-      [ApiPath.Refresh]: [() => json(HttpStatus.Unauthorized, {})],
-    });
-    await expect(getMe()).rejects.toBeInstanceOf(ApiError);
-    expect(countOf(calls, ApiPath.Refresh)).toBe(1);
   });
 });
 
@@ -176,7 +232,7 @@ describe("cross-tab serialisation", () => {
       [ApiPath.Refresh]: [
         () => {
           order.push(LockEvent.RefreshSent);
-          return json(HttpStatus.Ok, user);
+          return session();
         },
       ],
     });
@@ -185,7 +241,7 @@ describe("cross-tab serialisation", () => {
     expect(order).toEqual([LockEvent.Acquired, LockEvent.RefreshSent, LockEvent.Released]);
   });
 
-  it("waits for a lock held elsewhere before sending the refresh", async () => {
+  const holdLock = () => {
     let release = () => {};
     const held = new Promise<void>((resolve) => {
       release = resolve;
@@ -195,9 +251,14 @@ describe("cross-tab serialisation", () => {
       return task();
     });
     vi.stubGlobal("navigator", { locks: { request } });
+    return { request, release };
+  };
+
+  it("waits for a lock held elsewhere before sending the refresh", async () => {
+    const { request, release } = holdLock();
     const { calls } = stubFetch({
       [ApiPath.Me]: [() => json(HttpStatus.Unauthorized, {}), () => json(HttpStatus.Ok, user)],
-      [ApiPath.Refresh]: [() => json(HttpStatus.Ok, user)],
+      [ApiPath.Refresh]: [() => session()],
     });
     const pending = getMe();
     await vi.waitFor(() => expect(request).toHaveBeenCalled());
@@ -207,10 +268,35 @@ describe("cross-tab serialisation", () => {
     expect(calls).toEqual([ApiPath.Me, ApiPath.Refresh, ApiPath.Me]);
   });
 
+  it("skips its own refresh when another tab stored new tokens while it waited for the lock", async () => {
+    const { request, release } = holdLock();
+    const { calls, initOf } = stubFetch({
+      [ApiPath.Me]: [() => json(HttpStatus.Unauthorized, {}), () => json(HttpStatus.Ok, user)],
+    });
+    const pending = getMe();
+    await vi.waitFor(() => expect(request).toHaveBeenCalled());
+    writeTokens(rotated);
+    release();
+    await expect(pending).resolves.toEqual(user);
+    expect(calls).toEqual([ApiPath.Me, ApiPath.Me]);
+    expect(initOf(ApiPath.Me, 1)?.headers).toEqual({ Authorization: `Bearer ${rotated.accessToken}` });
+  });
+
+  it("gives up without a refresh when another tab logged out while it waited for the lock", async () => {
+    const { request, release } = holdLock();
+    const { calls } = stubFetch({ [ApiPath.Me]: [() => json(HttpStatus.Unauthorized, {})] });
+    const pending = getMe();
+    await vi.waitFor(() => expect(request).toHaveBeenCalled());
+    storage.items.clear();
+    release();
+    await expect(pending).rejects.toMatchObject({ statusCode: HttpStatus.Unauthorized });
+    expect(calls).toEqual([ApiPath.Me]);
+  });
+
   it("runs logout inside the same Web Lock", async () => {
     const request = vi.fn((name: string, task: () => Promise<unknown>) => task());
     vi.stubGlobal("navigator", { locks: { request } });
-    stubFetch({ [ApiPath.Logout]: [() => new Response(null, { status: HttpStatus.NoContent })] });
+    stubFetch({ [ApiPath.Logout]: [noContent] });
     await logout();
     expect(request).toHaveBeenCalledTimes(1);
     expect(request.mock.calls[0][0]).toBe("auth-refresh");
@@ -220,7 +306,7 @@ describe("cross-tab serialisation", () => {
     vi.stubGlobal("navigator", undefined);
     const { calls } = stubFetch({
       [ApiPath.Me]: [() => json(HttpStatus.Unauthorized, {}), () => json(HttpStatus.Ok, user)],
-      [ApiPath.Refresh]: [() => json(HttpStatus.Ok, user)],
+      [ApiPath.Refresh]: [() => session()],
     });
     await expect(getMe()).resolves.toEqual(user);
     expect(calls).toEqual([ApiPath.Me, ApiPath.Refresh, ApiPath.Me]);

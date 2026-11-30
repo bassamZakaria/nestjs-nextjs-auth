@@ -1,4 +1,5 @@
 import type { SignInValues, SignUpValues } from "./schemas";
+import { clearTokens, readTokens, writeTokens, type Tokens } from "./token-store";
 
 export enum ApiPath {
   SignUp = "/api/auth/signup",
@@ -25,14 +26,11 @@ enum HttpMethod {
 
 const REFRESH_LOCK_NAME = "auth-refresh";
 
-const PATHS_WITHOUT_REFRESH = new Set<string>([
-  ApiPath.SignUp,
-  ApiPath.SignIn,
-  ApiPath.Refresh,
-  ApiPath.Logout,
-]);
+const SESSION_OVER_STATUSES = new Set<number>([HttpStatus.BadRequest, HttpStatus.Unauthorized]);
 
 export type User = { id: string; email: string; name: string };
+
+type AuthResponse = Tokens & { user: User };
 
 type ErrorBody = { message?: string | string[] };
 
@@ -53,11 +51,14 @@ const toApiError = async (response: Response) => {
   return new ApiError(response.status, message);
 };
 
-const send = (path: ApiPath, method: HttpMethod, body?: object) =>
+const send = (path: ApiPath, method: HttpMethod, body?: object, accessToken?: string) =>
   fetch(path, {
     method,
-    credentials: "same-origin",
-    headers: body ? { "Content-Type": "application/json" } : undefined,
+    credentials: "omit",
+    headers: {
+      ...(body ? { "Content-Type": "application/json" } : {}),
+      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+    },
     body: body ? JSON.stringify(body) : undefined,
   });
 
@@ -72,12 +73,31 @@ const runExclusive = <T>(task: () => Promise<T>) =>
     ? navigator.locks.request(REFRESH_LOCK_NAME, task)
     : task();
 
+const signedOut = () => new ApiError(HttpStatus.Unauthorized, "Not signed in");
+
+const authenticate = async (path: ApiPath, body: object) => {
+  const { user, ...tokens } = await parse<AuthResponse>(await send(path, HttpMethod.Post, body));
+  writeTokens(tokens);
+  return user;
+};
+
+const rotateTokens = async (staleAccessToken: string) => {
+  const tokens = readTokens();
+  if (!tokens) throw signedOut();
+  // Another tab refreshed while this one waited for the lock: its tokens are already in storage.
+  if (tokens.accessToken !== staleAccessToken) return;
+  try {
+    await authenticate(ApiPath.Refresh, { refreshToken: tokens.refreshToken });
+  } catch (error) {
+    if (error instanceof ApiError && SESSION_OVER_STATUSES.has(error.statusCode)) clearTokens();
+    throw error;
+  }
+};
+
 let refreshInFlight: Promise<void> | null = null;
 
-const refreshSession = () => {
-  refreshInFlight ??= runExclusive(() =>
-    request<User>(ApiPath.Refresh, HttpMethod.Post),
-  )
+const refreshSession = (staleAccessToken: string) => {
+  refreshInFlight ??= runExclusive(() => rotateTokens(staleAccessToken))
     .then(() => undefined)
     .finally(() => {
       refreshInFlight = null;
@@ -85,22 +105,26 @@ const refreshSession = () => {
   return refreshInFlight;
 };
 
-const request = async <T>(path: ApiPath, method: HttpMethod, body?: object) => {
-  const response = await send(path, method, body);
-  if (response.status !== HttpStatus.Unauthorized || PATHS_WITHOUT_REFRESH.has(path)) {
-    return parse<T>(response);
-  }
-  await refreshSession();
-  return parse<T>(await send(path, method, body));
+const request = async <T>(path: ApiPath, method: HttpMethod) => {
+  const tokens = readTokens();
+  if (!tokens) throw signedOut();
+  const response = await send(path, method, undefined, tokens.accessToken);
+  if (response.status !== HttpStatus.Unauthorized) return parse<T>(response);
+  await refreshSession(tokens.accessToken);
+  return parse<T>(await send(path, method, undefined, readTokens()?.accessToken));
 };
 
-export const signUp = (body: SignUpValues) =>
-  request<User>(ApiPath.SignUp, HttpMethod.Post, body);
+export const signUp = (body: SignUpValues) => authenticate(ApiPath.SignUp, body);
 
-export const signIn = (body: SignInValues) =>
-  request<User>(ApiPath.SignIn, HttpMethod.Post, body);
+export const signIn = (body: SignInValues) => authenticate(ApiPath.SignIn, body);
 
 export const logout = () =>
-  runExclusive(() => request<void>(ApiPath.Logout, HttpMethod.Post));
+  runExclusive(async () => {
+    const tokens = readTokens();
+    if (tokens) {
+      await parse<void>(await send(ApiPath.Logout, HttpMethod.Post, { refreshToken: tokens.refreshToken }));
+    }
+    clearTokens();
+  });
 
 export const getMe = () => request<User>(ApiPath.Me, HttpMethod.Get);
