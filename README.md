@@ -4,6 +4,8 @@ Sign up, sign in and a protected page. NestJS + MongoDB + Next.js, all TypeScrip
 
 How AI was used to build it: [AI.md](AI.md).
 
+> **This branch is a comparison variant.** It keeps the tokens in `localStorage` and sends them as a Bearer header. The submitted version is on [`main`](https://github.com/bassamZakaria/nestjs-nextjs-auth) and keeps them in `HttpOnly` cookies. Both are explained in [Two ways to hold the tokens](#two-ways-to-hold-the-tokens).
+
 ## Run it
 
 Docker is used only so that one command starts everything: MongoDB, the API and the web app. Nothing else needs installing, and there is nothing to configure.
@@ -17,7 +19,7 @@ docker compose up --build
 ```
 
 1. The first run builds two images and takes a few minutes. Later runs start in seconds.
-2. When the logs settle, open **http://localhost:3000**. Use `localhost`, not `127.0.0.1`: the API only accepts writes from that origin.
+2. When the logs settle, open **http://localhost:3000**.
 3. You land on the sign-in page. Choose **Create an account**, sign up (a password such as `Passw0rd!x` passes the rules), and you reach the protected page with a **Log out** button.
 4. API docs (Swagger) are at http://localhost:3000/api/docs.
 
@@ -38,7 +40,6 @@ Sign in, wait a minute, then reload the page with the browser's Network tab open
 ### If something goes wrong
 
 - **"port is already allocated":** something else is using port 3000. Stop it and run the command again.
-- **Forms answer 403:** the page was opened as `127.0.0.1:3000`. Open `localhost:3000`.
 - **"Too many requests":** the rate limiter. Sign-up allows 5 per minute; wait a minute.
 
 ## What's built
@@ -48,29 +49,51 @@ Sign in, wait a minute, then reload the page with the browser's Network tab open
 - [x] Protected page ("Welcome to the application.") with a logout button
 - [x] NestJS API with MongoDB; the same validation enforced server-side
 - [x] Protected endpoint: `GET /api/users/me`
-- [x] Short-lived access token + rotating refresh token in `HttpOnly` cookies, with theft detection
+- [x] Short-lived access token + rotating refresh token, kept in `localStorage` and sent as a Bearer header, with theft detection
+- [x] Nonce-based Content-Security-Policy, because page scripts can read the tokens
 - [x] Rate limiting, security headers, structured logging, global error handling
-- [x] Swagger docs, 72 backend and 45 frontend tests, CI on GitHub Actions
+- [x] Swagger docs, 76 backend and 65 frontend tests, CI on GitHub Actions
 
 ## How it works
 
 ![Animated diagram: the access token expires and the browser refreshes it silently](docs/silent-refresh.svg)
 
-**[Step through all 15 flows →](https://bassamzakaria.github.io/nestjs-nextjs-auth/)** Sign-up, sign-in, refresh, logout, a stolen token, CSRF, rate limiting and more, each with the code location.
+**[Step through all 15 flows →](https://bassamzakaria.github.io/nestjs-nextjs-auth/)** The diagram and the walkthrough describe the cookie version on `main`. The flows are the same on this branch; only the transport differs: the tokens travel in a header and in JSON bodies instead of cookies, and there is no CSRF flow because nothing is sent automatically.
 
-- **Access token:** a 15-minute JWT. The API verifies it without a database call.
-- **Refresh token:** `sessionId.family.secret`. MongoDB stores only hashes. Each refresh swaps the secret; replaying an old one is treated as theft and ends the session.
-- **Cookies:** both tokens are `HttpOnly` and `SameSite=Strict`, so page scripts never see them. A write that carries an `Origin` header must match the app's own.
-- **Sessions:** one per sign-in. Logout deletes it on the server; it also ends 7 days after sign-in.
+- **Access token:** a 15-minute JWT, sent as `Authorization: Bearer`. The API verifies it without a database call.
+- **Refresh token:** `sessionId.family.secret`, sent in the body of the refresh call. MongoDB stores only hashes. Each refresh swaps the secret; replaying an old one is treated as theft and ends the session.
+- **Storage:** sign-up, sign-in and refresh return both tokens in the response body. The web app keeps them under one `localStorage` key and replaces both after every refresh. Nothing is stored in cookies.
+- **XSS defences:** the tokens are readable by any script on the page, so the page only runs scripts that carry a per-request CSP nonce. Injected inline scripts and event handlers are blocked. There are no third-party scripts, and React escapes everything it renders.
+- **Sessions:** one per sign-in. Logout deletes it on the server and clears the storage, which also signs out the other open tabs. A session ends 7 days after sign-in.
 - **Passwords:** argon2id. Sign-in gives the same error, in the same time, for a wrong password and an unknown email.
 
 | Endpoint | Auth | Purpose |
 |---|---|---|
-| `POST /api/auth/signup` | public | Create the account and sign in |
-| `POST /api/auth/signin` | public | Sign in |
-| `POST /api/auth/refresh` | refresh cookie | Rotate the session's tokens |
-| `POST /api/auth/logout` | refresh cookie | End the session |
-| `GET /api/users/me` | access cookie | The signed-in user (protected) |
+| `POST /api/auth/signup` | public | Create the account; returns the user and both tokens |
+| `POST /api/auth/signin` | public | Sign in; returns the user and both tokens |
+| `POST /api/auth/refresh` | refresh token in the body | Rotate the session's tokens |
+| `POST /api/auth/logout` | refresh token in the body | End the session |
+| `GET /api/users/me` | `Authorization: Bearer` | The signed-in user (protected) |
+
+## Two ways to hold the tokens
+
+Both versions use the same sessions: a 15-minute access JWT and a single-use refresh token that rotates, with theft detection. They differ only in where the browser keeps the tokens and how it sends them.
+
+| | [`main`](https://github.com/bassamZakaria/nestjs-nextjs-auth): `HttpOnly` cookies | This branch: Bearer + `localStorage` |
+|---|---|---|
+| Where the tokens live | The browser's cookie jar. Page scripts cannot read them. | `localStorage`. Any script on the page can read them. |
+| How they are sent | By the browser, automatically | By the API client: a Bearer header, and the refresh token in a JSON body |
+| Main risk | CSRF, because the browser attaches cookies on its own | XSS, because a script can copy the tokens |
+| Defence | `SameSite=Strict` and an `Origin` check | Nonce-based CSP, no third-party scripts, short access token, refresh rotation with theft detection |
+| If a script is injected anyway | It can act as the user while the page is open. It cannot take the tokens away. | It can copy both tokens and use them from another machine. |
+| Fits | A browser app on the same site as its API | Also mobile apps, other domains and non-browser clients |
+| Page rendering | Pages can be prerendered | Every page is rendered per request, for the CSP nonce |
+
+**Which one to use.** For this task, a browser app with its own API on the same site, cookies are the safer choice, so `main` is the submission. Bearer tokens are the right choice when the client is not a browser, sits on another domain, or the tokens come from a managed identity provider.
+
+**What a stolen token is worth on this branch.** A copied access token works for at most 15 minutes. A copied refresh token works until the real browser refreshes again: the second use of the same token is detected and ends the session for both. If the real browser never comes back, the thief can keep refreshing until the session's 7-day limit.
+
+[See the full diff between the two versions](https://github.com/bassamZakaria/nestjs-nextjs-auth/compare/main...feat/bearer-localstorage).
 
 ## Run without Docker
 
@@ -116,7 +139,7 @@ The tests start their own in-memory MongoDB, so they need neither Docker nor a d
 
 ## Roadmap
 
-**Next: passwordless login.** An email magic link or one-time code, reusing the same sessions and cookies.
+**Next: passwordless login.** An email magic link or one-time code, reusing the same sessions and tokens.
 
 - [ ] Email verification on sign-up
 - [ ] Password reset
@@ -125,7 +148,9 @@ The tests start their own in-memory MongoDB, so they need neither Docker nor a d
 
 ## Known limitations
 
+- Any script that runs on the page can read both tokens. The CSP makes injecting one much harder, but it cannot protect against a compromised dependency that ships inside the app's own bundle.
 - A copied access token keeps working after logout until it expires (at most 15 minutes).
+- Every page is rendered per request, because the CSP nonce must be new each time. Pages cannot be cached on a CDN.
 - Sign-up reveals whether an email is taken (`409`). Email verification closes this.
 - Rate-limit counters are in memory, so they are per instance and reset on restart. Behind the Next.js proxy the per-IP limits are shared by all users; only the per-email sign-in limit is per user.
 - The field rules are written twice, once in the API and once in the web app, and kept in sync by tests on each side. A monorepo workspace with a shared package was considered and left out: for two apps sharing about ten lines, the tooling would add more than it removes.
