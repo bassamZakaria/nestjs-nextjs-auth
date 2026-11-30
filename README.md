@@ -131,6 +131,8 @@ git switch feat/bearer-localstorage   # Bearer + localStorage
 docker compose up --build
 ```
 
+Log out before switching, or use a private window: the browser keeps `main`'s cookies for `localhost:3000` for up to 7 days.
+
 After signing in, open the browser's DevTools, then **Application**. On `main` there are two `HttpOnly` cookies and Local Storage is empty. On `feat/bearer-localstorage` there are no cookies and Local Storage holds one `auth.tokens` entry.
 
 [See the full code diff between the two versions](https://github.com/bassamZakaria/nestjs-nextjs-auth/compare/main...feat/bearer-localstorage).
