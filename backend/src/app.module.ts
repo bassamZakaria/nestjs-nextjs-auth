@@ -33,7 +33,7 @@ import { UsersModule } from './users/users.module.js';
             error || response.statusCode >= HttpStatus.INTERNAL_SERVER_ERROR
               ? LogLevel.Error
               : LogLevel.Info,
-          redact: ['req.headers.authorization'],
+          redact: ['req.headers.authorization', 'req.headers.cookie'],
         },
       }),
     }),
