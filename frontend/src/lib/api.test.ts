@@ -127,6 +127,12 @@ describe("logout", () => {
     expect(storage.stored()).toEqual(tokens);
   });
 
+  it("clears the tokens when the server rejects the stored refresh token as malformed", async () => {
+    stubFetch({ [ApiPath.Logout]: [() => json(HttpStatus.BadRequest, { message: "refreshToken must be shorter" })] });
+    await expect(logout()).resolves.toBeUndefined();
+    expect(storage.stored()).toBeNull();
+  });
+
   it("makes no request when already signed out", async () => {
     storage.items.clear();
     const { calls } = stubFetch({});
@@ -157,9 +163,19 @@ describe("refresh and retry", () => {
       [ApiPath.Me]: [() => json(HttpStatus.Unauthorized, {})],
       [ApiPath.Refresh]: [() => json(status, { statusCode: status, message: "nope" })],
     });
-    await expect(getMe()).rejects.toMatchObject({ statusCode: status });
+    await expect(getMe()).rejects.toMatchObject({ statusCode: HttpStatus.Unauthorized });
     expect(calls).toEqual([ApiPath.Me, ApiPath.Refresh]);
     expect(storage.stored()).toBeNull();
+  });
+
+  it("keeps the tokens when the refresh request never reaches the server", async () => {
+    const offline = new TypeError("Failed to fetch");
+    stubFetch({
+      [ApiPath.Me]: [() => json(HttpStatus.Unauthorized, {})],
+      [ApiPath.Refresh]: [() => Promise.reject(offline)],
+    });
+    await expect(getMe()).rejects.toBe(offline);
+    expect(storage.stored()).toEqual(tokens);
   });
 
   it.each([
@@ -209,7 +225,6 @@ describe("refresh and retry", () => {
   it.each([
     ["sign-in", () => signIn({ email: "a@b.co", password: "pw" }), ApiPath.SignIn],
     ["sign-up", () => signUp({ email: "a@b.co", name: "Ada", password: "pw" }), ApiPath.SignUp],
-    ["logout", () => logout(), ApiPath.Logout],
   ])("never refreshes after a 401 from %s", async (_label, call, path) => {
     const { calls } = stubFetch({ [path]: [() => json(HttpStatus.Unauthorized, { message: "nope" })] });
     await expect(call()).rejects.toMatchObject({ statusCode: HttpStatus.Unauthorized });

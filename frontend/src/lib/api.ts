@@ -89,8 +89,9 @@ const rotateTokens = async (staleAccessToken: string) => {
   try {
     await authenticate(ApiPath.Refresh, { refreshToken: tokens.refreshToken });
   } catch (error) {
-    if (error instanceof ApiError && SESSION_OVER_STATUSES.has(error.statusCode)) clearTokens();
-    throw error;
+    if (!(error instanceof ApiError) || !SESSION_OVER_STATUSES.has(error.statusCode)) throw error;
+    clearTokens();
+    throw signedOut();
   }
 };
 
@@ -122,7 +123,8 @@ export const logout = () =>
   runExclusive(async () => {
     const tokens = readTokens();
     if (tokens) {
-      await parse<void>(await send(ApiPath.Logout, HttpMethod.Post, { refreshToken: tokens.refreshToken }));
+      const response = await send(ApiPath.Logout, HttpMethod.Post, { refreshToken: tokens.refreshToken });
+      if (!SESSION_OVER_STATUSES.has(response.status)) await parse<void>(response);
     }
     clearTokens();
   });

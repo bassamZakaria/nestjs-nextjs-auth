@@ -52,7 +52,7 @@ Sign in, wait a minute, then reload the page with the browser's Network tab open
 - [x] Short-lived access token + rotating refresh token, kept in `localStorage` and sent as a Bearer header, with theft detection
 - [x] Nonce-based Content-Security-Policy, because page scripts can read the tokens
 - [x] Rate limiting, security headers, structured logging, global error handling
-- [x] Swagger docs, 76 backend and 65 frontend tests, CI on GitHub Actions
+- [x] Swagger docs, 76 backend and 66 frontend tests, CI on GitHub Actions
 
 ## How it works
 
