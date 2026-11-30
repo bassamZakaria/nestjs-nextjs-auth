@@ -12,6 +12,11 @@ describe("proxy", () => {
     expect(scripts).toMatch(/^script-src 'self' 'nonce-[A-Za-z0-9+/=]{20,}' 'strict-dynamic'$/);
   });
 
+  it("hands the same policy to Next.js on the request, so it can put the nonce on its own scripts", () => {
+    const { headers } = proxy(new NextRequest("http://localhost:3000/signin"));
+    expect(headers.get(`x-middleware-request-${CSP_HEADER.toLowerCase()}`)).toBe(headers.get(CSP_HEADER));
+  });
+
   it("makes a new nonce for every request", () => {
     expect(policyFor("/")).not.toBe(policyFor("/"));
   });
