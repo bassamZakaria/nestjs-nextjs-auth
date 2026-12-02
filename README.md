@@ -52,7 +52,7 @@ Sign in, wait a minute, then reload the page with the browser's Network tab open
 - [x] Protected endpoint: `GET /api/users/me`
 - [x] Short-lived access token + rotating refresh token in `HttpOnly` cookies, with theft detection
 - [x] Rate limiting, security headers, structured logging, global error handling
-- [x] Swagger docs, 77 backend and 48 frontend tests, CI on GitHub Actions
+- [x] Swagger docs, 77 backend and 49 frontend tests, CI on GitHub Actions
 
 ## How it works
 
@@ -109,7 +109,7 @@ CORS is not a protection. It is a permission: it lets one other origin read the 
 
 ### Limits of this version
 
-- **The web app and the API must share a site.** On two unrelated domains the browser does not send `SameSite=Strict` cookies. The only way round is `SameSite=None`, which Safari and Firefox block as third-party cookies and which leaves the `Origin` check as the only CSRF defence.
+- **The web app and the API must share a site.** On two unrelated domains the browser does not send `SameSite=Strict` cookies. The only way round is `SameSite=None`, which Safari blocks and Firefox partitions as third-party cookies, and which leaves the `Origin` check as the only CSRF defence.
 - **`localhost` and `127.0.0.1` must not be mixed.** They are different sites.
 - **Next.js cannot see the session in production.** The cookies belong to the API's host, so a server-side redirect in Next.js has nothing to read. On `localhost` it would appear to work, because cookies ignore the port.
 - **The API must be reachable from the browser.** On `main` it can stay on a private network behind Next.js.

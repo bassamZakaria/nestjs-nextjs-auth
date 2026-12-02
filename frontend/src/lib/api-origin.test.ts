@@ -15,3 +15,9 @@ it.each([
   const { API_ORIGIN } = await import("./api-origin");
   expect(API_ORIGIN).toBe(expected);
 });
+
+it("rejects an address without a scheme instead of silently calling the web app", async () => {
+  vi.stubEnv("NEXT_PUBLIC_API_URL", "localhost:4000");
+  vi.resetModules();
+  await expect(import("./api-origin")).rejects.toThrow("NEXT_PUBLIC_API_URL must be an http(s) URL");
+});
