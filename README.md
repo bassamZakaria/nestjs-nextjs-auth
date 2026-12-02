@@ -105,7 +105,7 @@ The cookies, the `Origin` check, the sessions and the forms are the same code as
 
 ### What CORS does and does not do
 
-CORS is not a protection. It is a permission: it lets one other origin read the API's answers. It never stops a request from being sent. The protection against a hostile website is still `SameSite=Strict` (its requests carry no cookies) and the `Origin` check (its writes get 403). A page on a sibling subdomain of the same site does send the cookies, so against it the `Origin` check is the only defence. The allowed origin is a fixed value, never `*` and never a copy of whatever the request sent, so no other website is given that permission.
+CORS is not a protection. It is a permission: it lets one other origin read the API's answers. It does not stop a simple request, such as a form post, from being sent; only requests that need a preflight, such as a JSON `POST`, are held back. The protection against a hostile website is still `SameSite=Strict` (its requests carry no cookies) and the `Origin` check (its writes get 403). A page on a sibling subdomain of the same site does send the cookies, so against it the `Origin` check is the only defence. The allowed origin is a fixed value, never `*` and never a copy of whatever the request sent, so no other website is given that permission.
 
 ### Limits of this version
 
