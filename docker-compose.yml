@@ -8,6 +8,8 @@ services:
     build: ./backend
     depends_on:
       - mongo
+    ports:
+      - "127.0.0.1:4000:4000"
     environment:
       NODE_ENV: development
       HOST: 0.0.0.0
