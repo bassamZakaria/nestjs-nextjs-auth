@@ -21,7 +21,7 @@ docker compose up --build
 1. The first run builds two images and takes a few minutes. Later runs start in seconds.
 2. When the logs settle, open **http://localhost:3000**. Use `localhost`, not `127.0.0.1`: the API only allows that origin.
 3. You land on the sign-in page. Choose **Create an account**, sign up (a password such as `Passw0rd!x` passes the rules), and you reach the protected page with a **Log out** button.
-4. API docs (Swagger) are at http://localhost:4000/api/docs. The API is on its own port.
+4. API docs (Swagger) are at http://localhost:4000/api/docs. The API is on its own port. "Try it out" works for `GET` only: Swagger's writes come from the API's own origin, which the `Origin` check rejects.
 
 **Stop it:** press `Ctrl+C`, then `docker compose down`. Add `-v` to also delete the database.
 
@@ -40,7 +40,7 @@ Sign in, wait a minute, then reload the page with the browser's Network tab open
 ### If something goes wrong
 
 - **"port is already allocated":** something else is using port 3000 or 4000. Stop it and run the command again.
-- **Every form says "Something went wrong":** the page was opened as `127.0.0.1:3000`, so the browser blocks the API calls (a CORS error in the console). Open `localhost:3000`.
+- **"Could not load your account" or "Something went wrong":** the page was opened as `127.0.0.1:3000`, so the browser blocks the API calls (a CORS error in the console). Open `localhost:3000`.
 - **"Too many requests":** the rate limiter. Sign-up allows 5 per minute; wait a minute.
 
 ## What's built
@@ -52,7 +52,7 @@ Sign in, wait a minute, then reload the page with the browser's Network tab open
 - [x] Protected endpoint: `GET /api/users/me`
 - [x] Short-lived access token + rotating refresh token in `HttpOnly` cookies, with theft detection
 - [x] Rate limiting, security headers, structured logging, global error handling
-- [x] Swagger docs, 77 backend and 45 frontend tests, CI on GitHub Actions
+- [x] Swagger docs, 77 backend and 48 frontend tests, CI on GitHub Actions
 
 ## How it works
 
@@ -86,7 +86,7 @@ On `main` the browser only ever talks to Next.js, which forwards `/api/*` to the
 | CORS | Not needed | One allowed origin, with credentials |
 | `fetch` credentials | `same-origin` | `include` |
 | CSP `connect-src` | `'self'` | `'self'` plus the API's origin |
-| API address | Read when the web server starts | Fixed when the web app is built (`NEXT_PUBLIC_API_URL`) |
+| API address | Fixed at build time (`API_URL`). Only the Next.js server uses it, so it can be an internal name. | Fixed at build time (`NEXT_PUBLIC_API_URL`). The browser uses it, so it must be reachable from the browser. |
 | Extra requests | None | A preflight before each JSON `POST`, cached for 10 minutes |
 | Rate limiting sees | The Next.js server's address for everyone | Each client's own address |
 
@@ -105,18 +105,18 @@ The cookies, the `Origin` check, the sessions and the forms are the same code as
 
 ### What CORS does and does not do
 
-CORS is not a protection. It is a permission: it lets one other origin read the API's answers. It never stops a request from being sent. The protection against a hostile website is still `SameSite=Strict` (its requests carry no cookies) and the `Origin` check (its writes get 403). The allowed origin is a fixed value, never `*` and never a copy of whatever the request sent, so no other website is given that permission.
+CORS is not a protection. It is a permission: it lets one other origin read the API's answers. It never stops a request from being sent. The protection against a hostile website is still `SameSite=Strict` (its requests carry no cookies) and the `Origin` check (its writes get 403). A page on a sibling subdomain of the same site does send the cookies, so against it the `Origin` check is the only defence. The allowed origin is a fixed value, never `*` and never a copy of whatever the request sent, so no other website is given that permission.
 
 ### Limits of this version
 
-- **The web app and the API must share a site.** On two unrelated domains the browser does not send `SameSite=Strict` cookies. The only way round is `SameSite=None`, which Safari and Firefox block as third-party cookies and which removes the CSRF protection.
+- **The web app and the API must share a site.** On two unrelated domains the browser does not send `SameSite=Strict` cookies. The only way round is `SameSite=None`, which Safari and Firefox block as third-party cookies and which leaves the `Origin` check as the only CSRF defence.
 - **`localhost` and `127.0.0.1` must not be mixed.** They are different sites.
 - **Next.js cannot see the session in production.** The cookies belong to the API's host, so a server-side redirect in Next.js has nothing to read. On `localhost` it would appear to work, because cookies ignore the port.
-- **A new API address needs a new web build.**
+- **The API must be reachable from the browser.** On `main` it can stay on a private network behind Next.js.
 
 ## Two ways to hold the tokens
 
-The repository has two versions of the same app, on two branches:
+The two token designs are on two branches:
 
 - [`main`](https://github.com/bassamZakaria/nestjs-nextjs-auth/tree/main) keeps the tokens in `HttpOnly` cookies. **This is the submitted version.**
 - [`feat/bearer-localstorage`](https://github.com/bassamZakaria/nestjs-nextjs-auth/tree/feat/bearer-localstorage) keeps them in `localStorage` and sends them as a Bearer header. It is a comparison variant.
