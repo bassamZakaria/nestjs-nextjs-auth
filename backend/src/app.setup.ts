@@ -9,6 +9,13 @@ import { CookieName } from './auth/auth-cookies.js';
 import { RoutePrefix } from './common/routes.js';
 import { AppConfigService, NodeEnv } from './config/env.validation.js';
 
+enum CorsMethod {
+  Get = 'GET',
+  Post = 'POST',
+}
+
+const CORS_PREFLIGHT_MAX_AGE_SECONDS = 600;
+
 const setUpSwagger = (app: NestExpressApplication) => {
   const document = new DocumentBuilder()
     .setTitle('Auth API')
@@ -27,6 +34,14 @@ export const configureApp = (app: NestExpressApplication) => {
   app.useLogger(app.get(Logger));
   app.set('trust proxy', config.get('TRUST_PROXY_HOPS', { infer: true }));
   app.use(helmet());
+  // The web app is on another origin and sends cookies, so exactly one origin is allowed: never '*' or a reflected one.
+  app.enableCors({
+    origin: config.get('APP_ORIGIN', { infer: true }),
+    credentials: true,
+    methods: Object.values(CorsMethod),
+    allowedHeaders: ['Content-Type'],
+    maxAge: CORS_PREFLIGHT_MAX_AGE_SECONDS,
+  });
   app.use(cookieParser());
   app.use((_request: Request, response: Response, next: NextFunction) => {
     response.setHeader('Cache-Control', 'no-store');

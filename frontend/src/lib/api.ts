@@ -1,3 +1,4 @@
+import { API_ORIGIN } from "./api-origin";
 import type { SignInValues, SignUpValues } from "./schemas";
 
 export enum ApiPath {
@@ -54,9 +55,9 @@ const toApiError = async (response: Response) => {
 };
 
 const send = (path: ApiPath, method: HttpMethod, body?: object) =>
-  fetch(path, {
+  fetch(`${API_ORIGIN}${path}`, {
     method,
-    credentials: "same-origin",
+    credentials: "include",
     headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });

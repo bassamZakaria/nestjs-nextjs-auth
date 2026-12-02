@@ -1,11 +1,11 @@
 import type { NextConfig } from "next";
+import { API_ORIGIN } from "./src/lib/api-origin";
 
 enum NodeEnv {
   Development = "development",
 }
 
 const isDevelopment = process.env.NODE_ENV === NodeEnv.Development;
-const apiUrl = process.env.API_URL ?? "http://localhost:4000";
 
 const contentSecurityPolicy = [
   "default-src 'self'",
@@ -13,7 +13,7 @@ const contentSecurityPolicy = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "font-src 'self'",
-  "connect-src 'self'",
+  `connect-src 'self' ${API_ORIGIN}`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -34,11 +34,8 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
-  async rewrites() {
-    return [{ source: "/api/:path*", destination: `${apiUrl}/api/:path*` }];
-  },
   async headers() {
-    return [{ source: "/((?!api/).*)", headers: securityHeaders }];
+    return [{ source: "/(.*)", headers: securityHeaders }];
   },
 };
 

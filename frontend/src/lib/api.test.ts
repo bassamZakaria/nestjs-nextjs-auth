@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, ApiPath, HttpStatus, getMe, logout, signIn, signUp } from "./api";
+import { API_ORIGIN } from "./api-origin";
 
 enum LockEvent {
   Acquired = "lock acquired",
@@ -21,7 +22,7 @@ const stubFetch = (script: Partial<Record<ApiPath, Responder[]>>) => {
   const queues = new Map(Object.entries(script).map(([path, items]) => [path, [...items]]));
   const calls: string[] = [];
   const fetchMock = vi.fn<typeof fetch>(async (input) => {
-    const path = String(input);
+    const path = String(input).replace(API_ORIGIN, "");
     calls.push(path);
     const next = queues.get(path)?.shift();
     if (!next) throw new Error(`unexpected request to ${path}`);
@@ -42,10 +43,10 @@ afterEach(() => {
 });
 
 describe("request basics", () => {
-  it("returns the parsed body on success and sends same-origin credentials", async () => {
+  it("returns the parsed body on success, calling the API's own origin with cookies included", async () => {
     const { fetchMock } = stubFetch({ [ApiPath.Me]: [() => json(HttpStatus.Ok, user)] });
     await expect(getMe()).resolves.toEqual(user);
-    expect(fetchMock).toHaveBeenCalledWith(ApiPath.Me, expect.objectContaining({ credentials: "same-origin" }));
+    expect(fetchMock).toHaveBeenCalledWith(`${API_ORIGIN}${ApiPath.Me}`, expect.objectContaining({ credentials: "include" }));
   });
 
   it("sends JSON bodies", async () => {

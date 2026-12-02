@@ -4,13 +4,13 @@ Sign up, sign in and a protected page. NestJS + MongoDB + Next.js, all TypeScrip
 
 How AI was used to build it: [AI.md](AI.md).
 
-There are two versions: this branch keeps the session tokens in `HttpOnly` cookies, and a second branch keeps them in `localStorage` with a Bearer header. Both are explained in [Two ways to hold the tokens](#two-ways-to-hold-the-tokens).
+> **This branch is a comparison variant.** It keeps the same `HttpOnly` cookies as [`main`](https://github.com/bassamZakaria/nestjs-nextjs-auth), the submitted version. The difference: the browser calls the API directly on its own address, allowed by CORS, instead of going through a Next.js rewrite. See [Calling the API directly](#calling-the-api-directly).
 
 ## Run it
 
 Docker is used only so that one command starts everything: MongoDB, the API and the web app. Nothing else needs installing, and there is nothing to configure.
 
-**You need:** Docker Desktop (or any Docker with Compose v2), running, and port 3000 free.
+**You need:** Docker Desktop (or any Docker with Compose v2), running, and ports 3000 and 4000 free.
 
 ```bash
 git clone https://github.com/bassamZakaria/nestjs-nextjs-auth.git
@@ -19,9 +19,9 @@ docker compose up --build
 ```
 
 1. The first run builds two images and takes a few minutes. Later runs start in seconds.
-2. When the logs settle, open **http://localhost:3000**. Use `localhost`, not `127.0.0.1`: the API only accepts writes from that origin.
+2. When the logs settle, open **http://localhost:3000**. Use `localhost`, not `127.0.0.1`: the API only allows that origin.
 3. You land on the sign-in page. Choose **Create an account**, sign up (a password such as `Passw0rd!x` passes the rules), and you reach the protected page with a **Log out** button.
-4. API docs (Swagger) are at http://localhost:3000/api/docs.
+4. API docs (Swagger) are at http://localhost:4000/api/docs. The API is on its own port. "Try it out" works for `GET` only: Swagger's writes come from the API's own origin, which the `Origin` check rejects.
 
 **Stop it:** press `Ctrl+C`, then `docker compose down`. Add `-v` to also delete the database.
 
@@ -35,12 +35,12 @@ ACCESS_TOKEN_TTL_SECONDS=60 docker compose up --build
 
 In PowerShell: `$env:ACCESS_TOKEN_TTL_SECONDS=60; docker compose up --build`.
 
-Sign in, wait a minute, then reload the page with the browser's Network tab open. You will see `/api/users/me` answer 401, `/api/auth/refresh` answer 200, and `/api/users/me` repeat with 200, while the page stays signed in.
+Sign in, wait a minute, then reload the page with the browser's Network tab open. The calls go to `localhost:4000`. You will see `/api/users/me` answer 401, `/api/auth/refresh` answer 200, and `/api/users/me` repeat with 200, while the page stays signed in.
 
 ### If something goes wrong
 
-- **"port is already allocated":** something else is using port 3000. Stop it and run the command again.
-- **Forms answer 403:** the page was opened as `127.0.0.1:3000`. Open `localhost:3000`.
+- **"port is already allocated":** something else is using port 3000 or 4000. Stop it and run the command again.
+- **"Could not load your account" or "Something went wrong":** the page was opened as `127.0.0.1:3000`, so the browser blocks the API calls (a CORS error in the console). Open `localhost:3000`.
 - **"Too many requests":** the rate limiter. Sign-up allows 5 per minute; wait a minute.
 
 ## What's built
@@ -52,17 +52,18 @@ Sign in, wait a minute, then reload the page with the browser's Network tab open
 - [x] Protected endpoint: `GET /api/users/me`
 - [x] Short-lived access token + rotating refresh token in `HttpOnly` cookies, with theft detection
 - [x] Rate limiting, security headers, structured logging, global error handling
-- [x] Swagger docs, 72 backend and 45 frontend tests, CI on GitHub Actions
+- [x] Swagger docs, 77 backend and 49 frontend tests, CI on GitHub Actions
 
 ## How it works
 
 ![Animated diagram: the access token expires and the browser refreshes it silently](docs/silent-refresh.svg)
 
-**[Step through all 15 flows →](https://bassamzakaria.github.io/nestjs-nextjs-auth/)** Sign-up, sign-in, refresh, logout, a stolen token, CSRF, rate limiting and more, each with the code location.
+**[Step through all 15 flows →](https://bassamzakaria.github.io/nestjs-nextjs-auth/)** Sign-up, sign-in, refresh, logout, a stolen token, CSRF, rate limiting and more, each with the code location. The walkthrough describes `main`, where the calls pass through Next.js. The flows are the same here; the browser just sends them straight to the API.
 
 - **Access token:** a 15-minute JWT. The API verifies it without a database call.
 - **Refresh token:** `sessionId.family.secret`. MongoDB stores only hashes. Each refresh swaps the secret; replaying an old one is treated as theft and ends the session.
 - **Cookies:** both tokens are `HttpOnly` and `SameSite=Strict`, so page scripts never see them. A write that carries an `Origin` header must match the app's own.
+- **CORS:** the web app and the API are on different origins, so the API names the web app's origin, and only that one, as allowed to read its answers and send cookies.
 - **Sessions:** one per sign-in. Logout deletes it on the server; it also ends 7 days after sign-in.
 - **Passwords:** argon2id. Sign-in gives the same error, in the same time, for a wrong password and an unknown email.
 
@@ -74,12 +75,53 @@ Sign in, wait a minute, then reload the page with the browser's Network tab open
 | `POST /api/auth/logout` | refresh cookie | End the session |
 | `GET /api/users/me` | access cookie | The signed-in user (protected) |
 
+## Calling the API directly
+
+On `main` the browser only ever talks to Next.js, which forwards `/api/*` to the API. To the browser there is one origin, so there is no CORS. This branch removes that rewrite: the page comes from `localhost:3000` and its code calls `localhost:4000`.
+
+| | `main`: through the Next.js rewrite | This branch: direct, with CORS |
+|---|---|---|
+| The browser calls | `localhost:3000/api/...` | `localhost:4000/api/...` |
+| Ports to publish | 3000 | 3000 and 4000 |
+| CORS | Not needed | One allowed origin, with credentials |
+| `fetch` credentials | `same-origin` | `include` |
+| CSP `connect-src` | `'self'` | `'self'` plus the API's origin |
+| API address | Fixed at build time (`API_URL`). Only the Next.js server uses it, so it can be an internal name. | Fixed at build time (`NEXT_PUBLIC_API_URL`). The browser uses it, so it must be reachable from the browser. |
+| Extra requests | None | A preflight before each JSON `POST`, cached for 10 minutes |
+| Rate limiting sees | The Next.js server's address for everyone | Each client's own address |
+
+### What changed
+
+1. **API:** `enableCors` with the exact `APP_ORIGIN`, `credentials: true`, `GET` and `POST` only ([`app.setup.ts`](backend/src/app.setup.ts)).
+2. **Web app:** the client calls `NEXT_PUBLIC_API_URL` and sends `credentials: "include"` ([`api.ts`](frontend/src/lib/api.ts)). Without it the browser ignores `Set-Cookie` and sends no cookies.
+3. **Web app:** `rewrites()` is gone and the CSP lets the page connect to the API's origin ([`next.config.ts`](frontend/next.config.ts)).
+4. **Docker:** the API's port is published, and the web image is built with the address the browser uses, not the internal service name.
+
+The cookies, the `Origin` check, the sessions and the forms are the same code as on `main`.
+
+### Why the cookies still work
+
+`SameSite=Strict` is about the *site*, not the origin. `localhost:3000` and `localhost:4000` are two origins on one site, and so are `app.example.com` and `api.example.com`. The browser therefore still sends the cookies.
+
+### What CORS does and does not do
+
+CORS is not a protection. It is a permission: it lets one other origin read the API's answers. It does not stop a simple request, such as a form post, from being sent; only requests that need a preflight, such as a JSON `POST`, are held back. The protection against a hostile website is still `SameSite=Strict` (its requests carry no cookies) and the `Origin` check (its writes get 403). A page on a sibling subdomain of the same site does send the cookies, so against it the `Origin` check is the only defence. The allowed origin is a fixed value, never `*` and never a copy of whatever the request sent, so no other website is given that permission.
+
+### Limits of this version
+
+- **The web app and the API must share a site.** On two unrelated domains the browser does not send `SameSite=Strict` cookies. The only way round is `SameSite=None`, which Safari blocks and Firefox partitions as third-party cookies, and which leaves the `Origin` check as the only CSRF defence.
+- **`localhost` and `127.0.0.1` must not be mixed.** They are different sites.
+- **Next.js cannot see the session in production.** The cookies belong to the API's host, so a server-side redirect in Next.js has nothing to read. On `localhost` it would appear to work, because cookies ignore the port.
+- **The API must be reachable from the browser.** On `main` it can stay on a private network behind Next.js.
+
 ## Two ways to hold the tokens
 
-The repository has two versions of the same app, on two branches:
+The two token designs are on two branches:
 
 - [`main`](https://github.com/bassamZakaria/nestjs-nextjs-auth/tree/main) keeps the tokens in `HttpOnly` cookies. **This is the submitted version.**
 - [`feat/bearer-localstorage`](https://github.com/bassamZakaria/nestjs-nextjs-auth/tree/feat/bearer-localstorage) keeps them in `localStorage` and sends them as a Bearer header. It is a comparison variant.
+
+A third branch, [`feat/cookies-cors`](https://github.com/bassamZakaria/nestjs-nextjs-auth/tree/feat/cookies-cors) (this one), holds the tokens like `main` and differs only in how the browser reaches the API: see [Calling the API directly](#calling-the-api-directly).
 
 Both use the same sessions: a 15-minute access JWT and a single-use refresh token that rotates, with theft detection. Sign-up, validation, password hashing, rate limiting and logging are identical. The branches differ only in where the browser keeps the tokens and how it sends them.
 
@@ -169,7 +211,7 @@ npm ci
 npm run dev                 # http://localhost:3000
 ```
 
-It needs no configuration: it forwards `/api/*` to the API on port 4000. Open **http://localhost:3000**.
+It needs no configuration: it calls the API at `http://localhost:4000`. If the API is elsewhere, set `NEXT_PUBLIC_API_URL` before `npm run dev` or `npm run build`. If the web app is not on `http://localhost:3000`, set `APP_ORIGIN` in `backend/.env` to match. Open **http://localhost:3000**.
 
 **4. Tests and checks**, in either folder:
 
@@ -192,6 +234,6 @@ The tests start their own in-memory MongoDB, so they need neither Docker nor a d
 
 - A copied access token keeps working after logout until it expires (at most 15 minutes).
 - Sign-up reveals whether an email is taken (`409`). Email verification closes this.
-- Rate-limit counters are in memory, so they are per instance and reset on restart. Behind the Next.js proxy the per-IP limits are shared by all users; only the per-email sign-in limit is per user.
+- Rate-limit counters are in memory, so they are per instance and reset on restart. The API sees each client's own address, so the per-IP limits are per client; behind a load balancer, set `TRUST_PROXY_HOPS`. In the Docker setup every request arrives from Docker's gateway address, so there the per-IP limits are shared.
 - The field rules are written twice, once in the API and once in the web app, and kept in sync by tests on each side. A monorepo workspace with a shared package was considered and left out: for two apps sharing about ten lines, the tooling would add more than it removes.
-- The Docker setup is for local review: it runs over plain HTTP and makes a new JWT secret on every start. Production needs TLS in front of Next.js, `NODE_ENV=production` and a fixed secret.
+- The Docker setup is for local review: it runs over plain HTTP and makes a new JWT secret on every start. Production needs TLS in front of both the web app and the API, `NODE_ENV=production` and a fixed secret.

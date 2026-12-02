@@ -615,6 +615,55 @@ describe('cross-cutting behaviour', () => {
       .expect(401);
   });
 
+  it('answers a preflight from the app origin with that origin, credentials and the allowed methods', async () => {
+    const response = await t
+      .http()
+      .options(path.signIn)
+      .set('Origin', APP_ORIGIN)
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'content-type')
+      .expect(204);
+
+    expect(response.headers).toMatchObject({
+      'access-control-allow-origin': APP_ORIGIN,
+      'access-control-allow-credentials': 'true',
+      'access-control-allow-methods': 'GET,POST',
+      'access-control-allow-headers': 'Content-Type',
+      'access-control-max-age': '600',
+    });
+  });
+
+  it.each(['https://evil.example', 'null', 'http://localhost:3001'])(
+    'never names %s as an allowed origin',
+    async (origin) => {
+      const preflight = await t
+        .http()
+        .options(path.signIn)
+        .set('Origin', origin)
+        .set('Access-Control-Request-Method', 'POST');
+      const read = await t.http().get(path.me).set('Origin', origin);
+
+      for (const response of [preflight, read]) {
+        expect(response.headers['access-control-allow-origin']).toBe(
+          APP_ORIGIN,
+        );
+      }
+    },
+  );
+
+  it('keeps the CORS headers on an error, so the web app can read the status', async () => {
+    const response = await t
+      .http()
+      .get(path.me)
+      .set('Origin', APP_ORIGIN)
+      .expect(401);
+
+    expect(response.headers).toMatchObject({
+      'access-control-allow-origin': APP_ORIGIN,
+      'access-control-allow-credentials': 'true',
+    });
+  });
+
   it('answers malformed JSON with the error contract', async () => {
     const response = await t
       .http()
