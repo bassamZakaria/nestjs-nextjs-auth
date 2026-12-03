@@ -139,12 +139,16 @@ After signing in, open the browser's DevTools, then **Application**. On `main` t
 
 ## Run without Docker
 
-**You need:** Node 22.22.3 or newer (with npm) and a MongoDB server.
+**You need:** Node 22.22.3 or newer (with npm) and a MongoDB server running as a replica set. Sign-up and account deletion use transactions, and MongoDB only allows those on a replica set. A single node is enough.
 
 **1. MongoDB.** Any of these works:
-- a local install, running on its default port 27017;
-- a free MongoDB Atlas cluster (copy its `mongodb+srv://...` connection string);
-- MongoDB alone from Docker: `docker run -d -p 127.0.0.1:27017:27017 mongo:8`.
+- a free MongoDB Atlas cluster (always a replica set; copy its `mongodb+srv://...` connection string);
+- MongoDB alone from Docker, as a one-node replica set:
+  ```bash
+  docker run -d --name auth-mongo -p 127.0.0.1:27017:27017 mongo:8 --replSet rs0 --bind_ip_all
+  docker exec auth-mongo mongosh --quiet --eval "rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: '127.0.0.1:27017' }] })"
+  ```
+- a local install started with `--replSet rs0`, then `rs.initiate()` once in `mongosh`.
 
 **2. The API**, in one terminal:
 
@@ -157,7 +161,7 @@ npm run start:dev           # http://127.0.0.1:4000
 
 Before starting it, edit `backend/.env`:
 - `JWT_ACCESS_SECRET` is required and must be at least 32 characters. Generate one with `node -e "console.log(require('crypto').randomBytes(48).toString('base64'))"`.
-- `MONGODB_URI` defaults to `mongodb://127.0.0.1:27017/auth`. Change it only if your MongoDB is elsewhere (for Atlas, paste the connection string).
+- `MONGODB_URI` defaults to `mongodb://127.0.0.1:27017/auth?replicaSet=rs0`. Change it only if your MongoDB is elsewhere (for Atlas, paste the connection string).
 
 If the API stops at boot with "Invalid environment", one of these values is missing or too short. Every setting is described in [`backend/.env.example`](backend/.env.example).
 

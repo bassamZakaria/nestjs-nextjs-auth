@@ -3,7 +3,7 @@ import { getModelToken } from '@nestjs/mongoose';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { ThrottlerGuard } from '@nestjs/throttler';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type { Model } from 'mongoose';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
@@ -61,7 +61,8 @@ export const createTestApp = async ({
   trustProxyHops = 0,
   logLevel = LogLevel.Silent,
 }: TestAppOptions = {}) => {
-  const mongo = await MongoMemoryServer.create();
+  // A one-node replica set, because sign-up and account deletion use transactions.
+  const mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   Object.assign(process.env, {
     NODE_ENV: nodeEnv,
     MONGODB_URI: mongo.getUri(),

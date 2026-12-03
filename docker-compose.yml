@@ -1,17 +1,27 @@
 services:
   mongo:
     image: mongo:8
+    # A one-node replica set: transactions (sign-up, account deletion) need one. Atlas is always a replica set.
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    healthcheck:
+      # Initiates the replica set on first start, then reports healthy once it has a primary.
+      test: mongosh --quiet --eval "try { rs.status().ok } catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'mongo:27017' }] }).ok }"
+      interval: 5s
+      timeout: 10s
+      start_period: 10s
+      retries: 10
     volumes:
       - mongo-data:/data/db
 
   backend:
     build: ./backend
     depends_on:
-      - mongo
+      mongo:
+        condition: service_healthy
     environment:
       NODE_ENV: development
       HOST: 0.0.0.0
-      MONGODB_URI: mongodb://mongo:27017/auth
+      MONGODB_URI: mongodb://mongo:27017/auth?replicaSet=rs0
       APP_ORIGIN: http://localhost:3000
       ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-900}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-}
