@@ -10,6 +10,7 @@ import { CookieName } from '../src/auth/auth-cookies.js';
 import { AuthErrorMessage } from '../src/auth/auth.service.js';
 import { PasswordRuleMessage } from '../src/auth/dto/credentials.js';
 import { PasswordHasher } from '../src/auth/password-hasher.service.js';
+import { REFRESH_GRACE_MS } from '../src/auth/sessions.service.js';
 import { ErrorMessage } from '../src/common/all-exceptions.filter.js';
 import { UsersErrorMessage, UsersService } from '../src/users/users.service.js';
 import {
@@ -417,7 +418,7 @@ describe('global auth guard', () => {
 });
 
 describe('POST /api/auth/refresh', () => {
-  it('rotates both cookies, rejects the old refresh token and then revokes the session', async () => {
+  it('rotates both cookies, rejects the old refresh token after the grace window and then revokes the session', async () => {
     const original = tokensOf(await signUp());
 
     const rotated = await refreshWith(original.refresh, 'expired-or-garbage');
@@ -432,6 +433,10 @@ describe('POST /api/auth/refresh', () => {
     expect(next.access).not.toBe('');
     expect(next.refresh.split('.')[0]).toBe(original.refresh.split('.')[0]);
 
+    await t.sessions.updateOne(
+      { _id: original.refresh.split('.')[0] },
+      { $set: { rotatedAt: new Date(Date.now() - REFRESH_GRACE_MS - 1000) } },
+    );
     const replay = await refreshWith(original.refresh);
     expect(replay.status).toBe(401);
     expect(replay.body).toEqual(unauthorized);
@@ -460,7 +465,7 @@ describe('POST /api/auth/refresh', () => {
     );
   });
 
-  it('lets only one of two concurrent refreshes with the same token win, then revokes the session', async () => {
+  it('gives two concurrent refreshes with the same token the same new token, which keeps working', async () => {
     const original = tokensOf(await signUp());
 
     const responses = await Promise.all([
@@ -468,11 +473,20 @@ describe('POST /api/auth/refresh', () => {
       refreshWith(original.refresh),
     ]);
 
-    expect(responses.map((r) => r.status).sort((a, b) => a - b)).toEqual([
-      200, 401,
-    ]);
-    const winner = responses.find((r) => r.status === 200);
-    await refreshWith(tokensOf(winner!).refresh).expect(401);
+    expect(responses.map((r) => r.status)).toEqual([200, 200]);
+    const [first, second] = responses.map((r) => tokensOf(r).refresh);
+    expect(first).toBe(second);
+    await refreshWith(first).expect(200);
+  });
+
+  it('returns the same token again when a refresh is retried within the grace window', async () => {
+    const original = tokensOf(await signUp());
+    const lost = tokensOf(await refreshWith(original.refresh).expect(200));
+
+    const retried = tokensOf(await refreshWith(original.refresh).expect(200));
+
+    expect(retried.refresh).toBe(lost.refresh);
+    await refreshWith(retried.refresh).expect(200);
   });
 
   it('fails after the session reached its fixed expiry', async () => {

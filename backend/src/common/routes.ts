@@ -10,6 +10,7 @@ export enum AuthRoute {
   SignIn = 'signin',
   Refresh = 'refresh',
   Logout = 'logout',
+  Account = 'account',
 }
 
 export enum UsersRoute {
